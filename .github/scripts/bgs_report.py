@@ -198,6 +198,13 @@ ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 JAVAC_ERR = re.compile(r"^(?P<file>\S+\.java):(?P<line>\d+): error: (?P<msg>.*)$")
 
 
+def read_text(path: str) -> str:
+    if not path or not os.path.isfile(path):
+        return ""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return fh.read()
+
+
 def parse_build_log(path: str) -> dict:
     out = {"failed_tasks": [], "what_went_wrong": "", "javac_errors": [], "present": False}
     if not path or not os.path.isfile(path):
@@ -589,6 +596,9 @@ SONAR_METRICS = [
     ("new_code_smells", "Code smells"), ("new_coverage", "Coverage on new code"), ("new_duplicated_lines_density", "Duplication on new code"),
 ]
 SONAR_FIX = "Add a valid `SONAR_TOKEN` (SonarCloud → My Account → Security) as an org or repo secret."
+SONAR_HOST_FIX = "Set the `SONAR_HOST_URL` secret to exactly `https://sonarcloud.io` (the server, not a page such as `/organizations/...`), or delete it: CI defaults to SonarCloud."
+SONAR_PROJECT_FIX = "Import this repo in SonarCloud (**+ → Analyze new project**), keep the key `{key}`, and turn **Automatic Analysis** off for it (Administration → Analysis Method)."
+SKIP_STATES = ("no-token", "invalid-token", "bad-host")
 
 
 def sonar_host() -> str:
@@ -596,20 +606,26 @@ def sonar_host() -> str:
 
 
 def cmd_sonar_preflight() -> int:
-    """state = run | disabled | no-token | fork | invalid-token ; reason = human text."""
+    """state = run | disabled | no-token | fork | invalid-token | bad-host ; reason = human text."""
     if env("SONAR_ENABLED", "true") != "true":
         state, reason = "disabled", "`sonar: false`"
     elif not env("SONAR_TOKEN"):
         fork = env("IS_FORK") == "true" or env("GITHUB_ACTOR") == "dependabot[bot]"
         state, reason = ("fork", "no secrets on fork/Dependabot PRs") if fork else ("no-token", "no `SONAR_TOKEN` secret")
+    elif urllib.parse.urlsplit(sonar_host()).path not in ("", "/"):
+        state, reason = "bad-host", "`SONAR_HOST_URL` points at a web page, not the SonarCloud server"
     else:
         status, data = http_json(f"{sonar_host()}/api/authentication/validate", env("SONAR_TOKEN"), basic=True)
-        if status == 200 and isinstance(data, dict) and data.get("valid") is False:
+        if status == 200 and not isinstance(data, dict):
+            state, reason = "bad-host", "`SONAR_HOST_URL` returned a web page instead of the SonarCloud API"
+        elif status == 200 and isinstance(data, dict) and data.get("valid") is False:
             state, reason = "invalid-token", "`SONAR_TOKEN` was rejected by SonarCloud (expired or revoked)"
         else:  # valid, or SonarCloud unreachable: let the scanner decide
             state, reason = "run", "token valid" if status == 200 else f"token check inconclusive (HTTP {status})"
     if state == "invalid-token":
         print(f"::warning title=SonarCloud::{reason}. {SONAR_FIX}")
+    elif state == "bad-host":
+        print(f"::warning title=SonarCloud::{reason}. {SONAR_HOST_FIX}")
     set_output("state", state)
     set_output("reason", reason)
     print(f"sonar preflight: {state} ({reason})")
@@ -664,8 +680,8 @@ def sonar_row(s: dict) -> tuple[str, str, str]:
         return SKIP, "skipped (disabled)", ""
     if st == "fork":
         return SKIP, "skipped (no secrets on fork/Dependabot PRs)", ""
-    if st in ("no-token", "invalid-token"):
-        why = "no valid SONAR_TOKEN" if st == "invalid-token" else "no SONAR_TOKEN"
+    if st in SKIP_STATES:
+        why = {"invalid-token": "no valid SONAR_TOKEN", "bad-host": "wrong SONAR_HOST_URL"}.get(st, "no SONAR_TOKEN")
         return SKIP, f"skipped ({why})", ""
     if s["outcome"] != "success":
         if s["outcome"] in ("", "skipped"):
@@ -701,8 +717,9 @@ def fmt_metric(key: str, val) -> str:
 
 def sonar_markdown(s: dict) -> str:
     st = s["state"]
-    if st in ("no-token", "invalid-token"):
-        return f"⏭️ **Skipped** — {s['reason'] or 'no valid SONAR_TOKEN'}.  \n💡 {SONAR_FIX}\n"
+    if st in SKIP_STATES:
+        fix = SONAR_HOST_FIX if st == "bad-host" else SONAR_FIX
+        return f"⏭️ **Skipped** — {s['reason'] or 'no valid SONAR_TOKEN'}.  \n💡 {fix}\n"
     if st in ("disabled", "fork"):
         return f"⏭️ Skipped — {s['reason'] or st}.\n"
     if s["outcome"] != "success":
@@ -710,6 +727,11 @@ def sonar_markdown(s: dict) -> str:
             return "⏭️ Skipped — the build failed before analysis.\n"
         log = parse_build_log(env("SONAR_LOG"))
         cause = code_block(log["what_went_wrong"][:3000]) if log["what_went_wrong"] else "The *SonarCloud analysis* step has the scanner output."
+        raw = read_text(env("SONAR_LOG"))
+        if "Project not found" in raw or "not authorized to analyze" in raw.lower():
+            cause += f"\n💡 {SONAR_PROJECT_FIX.format(key=env('SONAR_PROJECT'))}\n"
+        elif "Failed bootstrap index response" in raw:
+            cause += f"\n💡 {SONAR_HOST_FIX}\n"
         return f"{sonar_row(s)[0]} SonarCloud analysis failed ({'blocking' if env('SONAR_BLOCKING') == 'true' else 'advisory'}).\n\n{cause}\n"
     gate = {"OK": "✅ Passed", "ERROR": "❌ Failed"}.get(s["gate"], s["gate"] or "unknown")
     out = [f"Quality gate: **{gate}** · [Open in SonarCloud]({s['url']})", ""]
@@ -857,7 +879,7 @@ def cmd_build() -> int:
         det.append({"title": f"📈 Changed-file coverage · {pct(*chg['patch']) if chg['patch'][1] else 'n/a'}", "md": truncate(coverage_markdown(ctx, cov, chg, compact=True), DETAIL_LIMIT)})
     if cs["violations"]:
         det.append({"title": f"🧹 Checkstyle · {nv} warning(s)", "md": truncate(checkstyle_markdown(ctx, cs, compact=True), DETAIL_LIMIT)})
-    if sonar["state"] in ("no-token", "invalid-token"):
+    if sonar["state"] in SKIP_STATES:
         det.append({"title": "🔎 SonarCloud skipped", "md": sonar_markdown(sonar)})
     data = {
         "v": 1, "rows": rows, "details": det, "headline": headline,
