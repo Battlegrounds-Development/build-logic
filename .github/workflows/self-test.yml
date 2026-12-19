@@ -121,4 +121,5 @@ jobs:
     with:
       project-dir: test-fixtures/sample-plugin
       tag: v0.0.0-rc.1
+      major: "0"
       dry-run: true
