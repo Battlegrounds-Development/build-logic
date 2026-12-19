@@ -190,7 +190,10 @@ jobs:
 
       # Feeds GitHub's dependency graph so Dependabot alerts and dependency review see Gradle deps.
       - name: Submit dependency graph
+        id: submission
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        # Fails when the repo's dependency graph is disabled (Settings > Code security).
+        continue-on-error: ${{ !inputs.security-blocking }}
         uses: gradle/actions/dependency-submission@v6
         with:
           build-root-directory: ${{ inputs.project-dir }}
@@ -218,12 +221,13 @@ jobs:
           snyk test --severity-threshold=high --configuration-matching='^runtimeClasspath$'
 
       - name: Report advisory security findings
-        if: steps.review.outcome == 'failure' || steps.snyk.outcome == 'failure'
+        if: steps.submission.outcome == 'failure' || steps.review.outcome == 'failure' || steps.snyk.outcome == 'failure'
         env:
+          SUBMISSION: ${{ steps.submission.outcome }}
           REVIEW: ${{ steps.review.outcome }}
           SNYK: ${{ steps.snyk.outcome }}
         run: |
-          for pair in "Dependency review:$REVIEW" "Snyk:$SNYK"; do
+          for pair in "Dependency graph submission:$SUBMISSION" "Dependency review:$REVIEW" "Snyk:$SNYK"; do
             name="${pair%%:*}"; outcome="${pair#*:}"
             [[ "$outcome" == "failure" ]] || continue
             msg="$name reported problems (advisory, not blocking). Check the '$name' step log."
