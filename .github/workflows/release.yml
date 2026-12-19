@@ -47,6 +47,13 @@ on:
         description: Files (relative to project-dir) attached to the GitHub Release.
         type: string
         default: build/libs/*.jar
+      major:
+        description: >-
+          Required major version. All BGS plugins stay on major 1, so a tag like v2.0.0 fails
+          before anything is built, and "latest" is picked only among tags on this major
+          (old Maven-era v2.x tags are ignored). Set "" to allow any major.
+        type: string
+        default: "1"
       tag:
         description: Override the tag (testing only). Defaults to the pushed tag.
         type: string
@@ -112,7 +119,12 @@ jobs:
         id: version
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
+          MAJOR: ${{ inputs.major }}
         run: |
+          if [[ -n "$MAJOR" && ! "$MAJOR" =~ ^[0-9]+$ ]]; then
+            echo "::error::Input 'major' must be a number or empty, got '$MAJOR'"
+            exit 1
+          fi
           if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-[rR][cC]\.?([0-9]+))?$ ]]; then
             echo "::error::Tag '$TAG' is not vX.Y.Z or vX.Y.Z-rc.N"
             exit 1
@@ -124,9 +136,14 @@ jobs:
             version="${BASH_REMATCH[1]}"
             prerelease=false
           fi
-          # "latest" only for the highest final (non-rc) semver tag in the repo.
+          if [[ -n "$MAJOR" && "${version%%.*}" != "$MAJOR" ]]; then
+            echo "::error title=Wrong major version::Tag '$TAG' is major ${version%%.*}, but this repo releases on major $MAJOR (all BGS plugins stay on $MAJOR.x). Delete the tag and use v$MAJOR.Y.Z."
+            exit 1
+          fi
+          # "latest" only for the highest final (non-rc) semver tag on the required major.
           remote_tags="$(git ls-remote --tags --refs origin 'v*' | cut -f2)"
-          highest="$({ grep -E '^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$remote_tags" || true; } \
+          major_re="${MAJOR:-[0-9]+}"
+          highest="$({ grep -E "^refs/tags/v${major_re}\.[0-9]+\.[0-9]+$" <<< "$remote_tags" || true; } \
             | sed 's#^refs/tags/##' | sort -V | tail -n1)"
           if [[ "$prerelease" == "false" && ( -z "$highest" || "$highest" == "$TAG" ) ]]; then
             latest=true

@@ -23,4 +23,5 @@ jobs:
       attestations: write # store the attestation
     with:
       publish: true
+      major: "2" # build-logic itself is on v2; plugins use the default 1
       jar-glob: convention/build/libs/*.jar
