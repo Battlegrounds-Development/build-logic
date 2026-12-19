@@ -1,0 +1,184 @@
+# Reusable PR hygiene for BGS repos: Conventional Commit PR titles + automatic labels.
+#
+# GitHub's generated release notes (.github/release.yml) group PRs by LABEL. Nobody labels PRs by
+# hand, so this workflow derives the label from the PR title, which with rebase merges is also the
+# conventional-commit style the owner already writes.
+#
+# Caller (in a plugin repo, .github/workflows/pr-hygiene.yml):
+#
+#   name: PR hygiene
+#   on:
+#     pull_request:
+#       types: [opened, edited, synchronize, reopened]
+#   permissions:
+#     contents: read
+#     pull-requests: write  # add/remove labels on the PR
+#     issues: write         # create missing labels (labels are an issues API)
+#   jobs:
+#     hygiene:
+#       uses: Battlegrounds-Development/build-logic/.github/workflows/pr-hygiene.yml@v2
+#
+# Behaviour
+#   title : the PR title must match `type(scope)!: subject`, type one of
+#           feat fix docs ci build deps chore refactor perf test revert (scope and ! optional).
+#           Advisory by default: an invalid title is a warning annotation + job summary and the job
+#           stays green. With `blocking: true` the job fails instead.
+#   label : feat -> feature, fix -> fix, deps (type or scope) or Dependabot -> dependencies,
+#           ci/build -> ci, docs -> docs. Missing labels are created (`gh label create --force`).
+#           When an edit changes the title's type, the label derived from the OLD title is removed;
+#           labels added by hand are never touched. Fork PRs get a read-only token, so labelling is
+#           skipped there with a notice (the title check still runs).
+#
+# The job declares no permissions of its own: it uses whatever the caller grants, so a caller that
+# grants only `contents: read` still gets the title check (labelling then warns instead of failing).
+name: BGS PR hygiene
+
+on:
+  workflow_call:
+    inputs:
+      blocking:
+        description: Fail the job when the PR title is not a Conventional Commit (default advisory)
+        type: boolean
+        default: false
+      label:
+        description: Apply the release-notes label derived from the title
+        type: boolean
+        default: true
+
+jobs:
+  hygiene:
+    name: PR title & labels
+    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check PR title
+        id: title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          OLD_TITLE: ${{ github.event.changes.title.from }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          BLOCKING: ${{ inputs.blocking }}
+        run: |
+          types='feat|fix|docs|ci|build|deps|chore|refactor|perf|test|revert'
+          re="^(${types})(\(([^()]+)\))?(!)?: ([^[:space:]].*)$"
+
+          # label_for <title> -> release-notes label on stdout (empty if none)
+          label_for() {
+            local t=$1
+            if [[ "$AUTHOR" == "dependabot[bot]" ]]; then echo dependencies; return; fi
+            [[ $t =~ $re ]] || return 0
+            local type=${BASH_REMATCH[1]} scope=${BASH_REMATCH[3]}
+            if [[ $type == deps || $scope == deps ]]; then echo dependencies; return; fi
+            case $type in
+              feat) echo feature ;;
+              fix) echo fix ;;
+              ci | build) echo ci ;;
+              docs) echo docs ;;
+            esac
+          }
+
+          label=$(label_for "$TITLE")
+          old_label=""
+          if [[ -n "$OLD_TITLE" ]]; then old_label=$(label_for "$OLD_TITLE"); fi
+          [[ "$old_label" == "$label" ]] && old_label=""
+          {
+            echo "label=$label"
+            echo "old-label=$old_label"
+          } >> "$GITHUB_OUTPUT"
+
+          shown=${TITLE//\`/\'}
+          shown=${shown//|/\\|}
+          {
+            echo "## PR hygiene"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| **Title** | \`$shown\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ $TITLE =~ $re ]]; then
+            breaking=no; [[ -n "${BASH_REMATCH[4]}" ]] && breaking=yes
+            {
+              echo "| **Conventional Commit** | ✅ valid |"
+              echo "| **Type** | \`${BASH_REMATCH[1]}\` |"
+              echo "| **Scope** | ${BASH_REMATCH[3]:-—} |"
+              echo "| **Breaking** | $breaking |"
+              echo "| **Release-notes label** | ${label:-— (lands under *Other changes*)} |"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          mode=advisory; [[ "$BLOCKING" == "true" ]] && mode=blocking
+          {
+            echo "| **Conventional Commit** | ❌ invalid ($mode) |"
+            echo "| **Release-notes label** | ${label:-—} |"
+            echo
+            echo "### Expected PR title format"
+            echo
+            echo '```'
+            echo 'type(scope)!: subject'
+            echo '```'
+            echo
+            echo "- **type** (required): \`${types//|/\`, \`}\`"
+            echo "- **(scope)** (optional): area touched, e.g. \`(release)\`, \`(deps)\`"
+            echo "- **!** (optional): marks a breaking change"
+            echo "- **subject**: one space after the colon, then a short summary"
+            echo
+            echo "Examples: \`feat: add /slop reload\`, \`fix(ci): cache Gradle wrapper\`, \`feat(api)!: drop Java 17\`"
+            echo
+            echo "Edit the PR title; this check re-runs automatically. The type picks the release-notes"
+            echo "section: feat → Features, fix → Fixes, deps → Dependencies, ci/build → CI / Build, docs → Docs."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          msg="PR title is not a Conventional Commit. Expected 'type(scope)!: subject' with type one of: ${types//|/, }. Example: 'fix(ci): cache Gradle wrapper'. See the job summary."
+          if [[ "$mode" == "blocking" ]]; then
+            echo "::error title=PR title format::$msg"
+            exit 1
+          fi
+          echo "::warning title=PR title format (advisory)::$msg"
+
+      - name: Label PR
+        if: always() && inputs.label && (steps.title.outputs.label != '' || steps.title.outputs.old-label != '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR: ${{ github.event.pull_request.number }}
+          LABEL: ${{ steps.title.outputs.label }}
+          OLD_LABEL: ${{ steps.title.outputs.old-label }}
+        run: |
+          if [[ "$HEAD_REPO" != "$REPO" ]]; then
+            echo "::notice title=Labelling skipped::PR comes from a fork (read-only token); add the '${LABEL:-none}' label by hand if needed."
+            echo -e "\n**Labelling:** skipped (fork PR, read-only token)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          declare -A colour=([feature]=a2eeef [fix]=d73a4a [dependencies]=0366d6 [ci]=5319e7 [docs]=0075ca)
+          declare -A about=(
+            [feature]="New feature (release notes: Features)"
+            [fix]="Bug fix (release notes: Fixes)"
+            [dependencies]="Dependency update (release notes: Dependencies)"
+            [ci]="CI / build change (release notes: CI / Build)"
+            [docs]="Documentation (release notes: Docs)"
+          )
+          warn() {
+            echo "::warning title=Labelling failed::$1 Does the caller grant 'pull-requests: write' and 'issues: write'?"
+            echo -e "\n**Labelling:** ⚠️ failed: $1" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+
+          if [[ -n "$OLD_LABEL" ]]; then
+            # Remove only the label the previous title implied; ignore "not present".
+            gh api -X DELETE "repos/$REPO/issues/$PR/labels/$OLD_LABEL" --silent 2>/dev/null \
+              && echo "Removed '$OLD_LABEL' (title type changed)." || true
+          fi
+          if [[ -n "$LABEL" ]]; then
+            gh label create "$LABEL" -R "$REPO" --force \
+              --color "${colour[$LABEL]}" --description "${about[$LABEL]}" \
+              || warn "could not create label '$LABEL'."
+            gh api "repos/$REPO/issues/$PR/labels" -f "labels[]=$LABEL" --silent \
+              || warn "could not add label '$LABEL' to #$PR."
+            echo "Labelled #$PR '$LABEL'."
+            echo -e "\n**Labelling:** ✅ \`$LABEL\` applied" >> "$GITHUB_STEP_SUMMARY"
+          fi
