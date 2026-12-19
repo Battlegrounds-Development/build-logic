@@ -2,3 +2,7 @@ name: SamplePlugin
 version: "${version}"
 main: me.remag501.sample.SamplePlugin
 api-version: "1.21"
+commands:
+  greet:
+    description: Replies with a greeting from the plugin.
+    usage: /greet
