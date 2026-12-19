@@ -965,7 +965,14 @@ def review_markdown(outcome: str, is_pr: bool) -> tuple[str, tuple[str, str]]:
         return "⏭️ Dependency review did not run.\n", (SKIP, "not run")
     vuln = as_change_list(load_json_env("REVIEW_VULNERABLE"))
     denied = as_change_list(load_json_env("REVIEW_DENIED"))
-    lic = as_change_list(load_json_env("REVIEW_LICENSES"))
+    lic_raw = load_json_env("REVIEW_LICENSES")
+    if isinstance(lic_raw, dict):
+        # Only forbidden licenses are findings; "unresolved"/"unlicensed" (e.g. our own unlicensed
+        # build-logic workflow refs) are listed for information without raising the status.
+        lic = as_change_list(lic_raw.get("forbidden"))
+        lic_info = as_change_list(lic_raw.get("unresolved")) + as_change_list(lic_raw.get("unlicensed"))
+    else:
+        lic, lic_info = as_change_list(lic_raw), []
     out = ["Dependencies added or changed by this PR, checked against the GitHub Advisory Database · fail threshold **high**"]
     rows = []
     for c in vuln:
@@ -980,6 +987,8 @@ def review_markdown(outcome: str, is_pr: bool) -> tuple[str, tuple[str, str]]:
     for title, items in (("Denied packages", denied), ("License problems", lic)):
         if items:
             out.append(f"**{title}:** " + ", ".join(f"`{cell(c.get('name'))}@{cell(c.get('version'))}`" + (f" ({cell(c.get('license'))})" if c.get("license") else "") for c in items[:30]))
+    if lic_info:
+        out.append("ℹ️ License not detected (informational): " + ", ".join(f"`{cell(c.get('name'))}@{cell(c.get('version'))}`" for c in lic_info[:30]))
     if outcome == "failure" and not (vuln or denied or lic):
         out.append("The action failed without reporting findings; most often the repo's dependency graph is disabled (Settings → Code security).")
         return "\n\n".join(out) + "\n", ((FAIL if blocking else WARN), "action failed (dependency graph enabled?)")
