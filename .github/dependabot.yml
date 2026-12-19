@@ -30,6 +30,8 @@ updates:
       # never an automated bump. Change it by hand alongside a server upgrade.
       - dependency-name: io.papermc.paper:paper-api
       - dependency-name: org.spigotmc:spigot-api
+      # MockBukkit releases track the server version; it moves together with paper-api.
+      - dependency-name: org.mockbukkit.mockbukkit:*
       # Major test-framework upgrades need a coordinated migration.
       - dependency-name: org.junit.jupiter:*
         update-types: [version-update:semver-major]

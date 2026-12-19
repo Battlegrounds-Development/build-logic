@@ -3,6 +3,7 @@
 //   plugins { id "me.remag501.bgs.paper-plugin" version "<build-logic version>" }
 //
 // - compiles against paper-api (compileOnly; the server provides it) and exposes it to tests
+// - puts MockBukkit on the test classpath (opt out: bgs.mockbukkit=false)
 // - expands ${version} in plugin.yml / paper-plugin.yml from the Gradle project version
 // - fails the build if plugin.yml is missing required keys or its main class does not exist
 plugins {
@@ -15,6 +16,18 @@ getClass().getResourceAsStream("/bgs/versions.properties").withCloseable { bgs.l
 dependencies {
     compileOnly "io.papermc.paper:paper-api:${bgs.getProperty('paper')}"
     testImplementation "io.papermc.paper:paper-api:${bgs.getProperty('paper')}"
+}
+
+// MockBukkit (a mock Paper server for unit tests) is on the test classpath by default.
+// Opt out with `bgs.mockbukkit=false` in gradle.properties. Gradle properties are tracked
+// configuration-cache inputs, so flipping it invalidates the cache entry as expected.
+def mockBukkitEnabled = providers.gradleProperty("bgs.mockbukkit")
+        .map { !it.trim().equalsIgnoreCase("false") }
+        .getOrElse(true)
+if (mockBukkitEnabled) {
+    dependencies {
+        testImplementation "org.mockbukkit.mockbukkit:mockbukkit-v1.21:${bgs.getProperty('mockbukkit')}"
+    }
 }
 
 def pluginVersion = providers.provider { project.version.toString() }

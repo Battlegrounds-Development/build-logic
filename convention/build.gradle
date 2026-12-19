@@ -13,6 +13,7 @@ def bgsVersions = tasks.register("bgsVersions", WriteProperties) {
     property("checkstyle", libs.versions.checkstyle)
     property("jacoco", libs.versions.jacoco)
     property("java", libs.versions.java)
+    property("mockbukkit", libs.versions.mockbukkit)
 }
 
 sourceSets.main.resources.srcDir(bgsVersions.map { it.destinationFile.get().asFile.parentFile.parentFile })
