@@ -86,13 +86,14 @@ jobs:
 ```
 
 - `vX.Y.Z` → GitHub Release; `vX.Y.Z-rc.N` → pre-release.
-- Gradle receives `-Pversion=<tag without v>`, so keep the dev version in `gradle.properties`, not `build.gradle`.
+- Gradle receives `-Pversion=<tag without v>`. Don't set `version` anywhere in the build: outside a release it comes from `git describe` (`X.Y.Z-N-g<sha>-SNAPSHOT`).
+- `major` (default `"1"`) is the fleet-wide major version: a tag on any other major fails before building, and "latest" is picked only among tags on that major. See [docs/versioning.md](docs/versioning.md).
 - Order: build → **draft** release with the jars → provenance attestation (`gh attestation verify <jar> -R <owner>/<repo>`) → `./gradlew publish` (if `publish: true`) → un-draft. If anything fails after the draft is created, the draft is deleted (the tag stays) so no public release exists without its package; fix and re-run.
 - Only the highest final `vX.Y.Z` tag in the repo is marked **Latest**; patching an older line or an RC never steals it.
 
 - The auto-generated release notes are followed by a **Build report** section (version, commit, tests, coverage, jar SHA-256, attestation link). The same report goes into the job summary.
 
-Inputs: `java-version`, `project-dir`, `publish` (false), `jar-glob` (`build/libs/*.jar`), `tag`, `dry-run` (testing).
+Inputs: `java-version`, `project-dir`, `publish` (false), `jar-glob` (`build/libs/*.jar`), `major` (`"1"`), `tag`, `dry-run` (testing).
 
 #### Release-note categories
 
@@ -129,7 +130,7 @@ Inputs: `blocking` (false), `label` (true). build-logic dogfoods it via [`pr-hyg
 ## Plugin build requirements
 
 - Gradle wrapper committed and executable (`git update-index --chmod=+x gradlew`).
-- `version` in `gradle.properties`.
+- No `version` in the build; it comes from git tags (see [docs/versioning.md](docs/versioning.md)).
 - On Gradle 9+: `testRuntimeOnly "org.junit.platform:junit-platform-launcher"`.
 
 ## Quality gates (SonarCloud)
@@ -149,8 +150,10 @@ act push -W .github/workflows/self-test.yml -P ubuntu-latest=catthehacker/ubuntu
 
 ## Releasing build-logic
 
+build-logic has its **own tooling version** (`v2.x`), separate from the plugins' versions (`1.x`). Callers pin the major tag (`@v2`), and the convention plugin version matches the tag. See [docs/versioning.md](docs/versioning.md).
+
 Merge to `main`, then tag and move the major tag:
 
 ```bash
-git tag v1.0.0 && git tag -f v1 && git push origin v1.0.0 && git push -f origin v1
+git tag -a v2.4.0 -m "build-logic v2.4.0" && git tag -f v2 v2.4.0^{} && git push origin v2.4.0 && git push -f origin v2
 ```

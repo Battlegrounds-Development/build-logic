@@ -1,6 +1,6 @@
-# Versioning (proposal)
+# Versioning
 
-> Status: **proposal for review**. Nothing here is enforced yet. Sections marked *Decision* need the maintainer's choice.
+> Status: **accepted 2026-12-19** (maintainer chose the recommended option for decisions A to D). The major-version guard is enforced by `release.yml` from build-logic v2.4.0.
 
 ## Where things stand (2026-12-19)
 
@@ -30,7 +30,7 @@ What is wrong or confusing:
 4. **Jar naming is inconsistent**: `slop-1.0.0.jar` vs `BGS<Name>-X.Y.Z.jar` everywhere else.
 5. **Two version streams look alike.** build-logic (tooling) is on `v2.3.0`, while plugins are on `1.x`. They're unrelated, but a `2.x` next to plugin versions reads like misalignment.
 
-## Proposed strategy
+## Strategy
 
 ### 1. Plugins: independent SemVer, one shared major
 
@@ -48,7 +48,7 @@ What is wrong or confusing:
 
 - Pre-releases stay `vX.Y.Z-rc.N` (not marked latest).
 
-*Decision A*: independent versions with a shared major (recommended), **or** lockstep (every repo releases the same version together, simpler to read but forces empty releases).
+*Decision A (accepted)*: independent versions with a shared major. Lockstep was rejected because it forces empty releases.
 
 ### 2. core and core-api: one version
 
@@ -58,36 +58,33 @@ core-api is published from core's tag, so `BGSCore-1.4.0.jar` and `me.remag501:c
 
 build-logic is tooling, not a plugin, so its `v2.x` stays independent: callers pin `@v2`, and the convention plugin version matches the tag. To stop it reading like plugin misalignment, its README and the fleet report label it "tooling version". (Renumbering it to 1.x would break every `@v2` caller for no gain.)
 
-*Decision B*: keep build-logic on its own `v2` stream (recommended), or renumber.
+*Decision B (accepted)*: build-logic keeps its own `v2` stream.
 
 ### 4. Enforcement (small, in `release.yml`)
 
-The guard already drafted on build-logic branch `feat/major-version-guard` (not pushed):
+`release.yml` has a `major` input (default `"1"`; build-logic itself passes `"2"`):
 
 - fails a release whose major isn't the configured one (default `1`) with a clear message;
 - picks "latest" only among tags on that major.
 
-Optional addition: fail if the plugin's `core-api` pin has a different major than the tag.
+*Decision C (accepted)*: the guard is on. A check that the `core-api` pin has the same major as the tag was left out for now; revisit when core-api 2.0 is planned.
 
-*Decision C*: turn the guard on (recommended), with or without the core-api major check.
+When the fleet moves to a new major, set `major: "2"` in every caller's `release.yml` in the same PRs that bump the core-api pin.
 
 ### 5. Changelogs
 
-*Decision D*:
-
-- **(recommended)** Replace each CHANGELOG.md with a one-line pointer to GitHub Releases, which are generated from PR titles and labels and are already accurate; **or**
-- keep CHANGELOG.md and have `release.yml` prepend the generated notes on each release (needs a bot commit to protected `main`, so more moving parts).
+*Decision D (accepted)*: CHANGELOG.md in each repo is a short pointer to GitHub Releases. Release notes are generated from PR titles and labels, which the PR title check keeps accurate. Maven-era history stays in each repo's git history.
 
 ### 6. When to release
 
 - Cut a release whenever `main` has a `feat:` or `fix:` that should reach the server. `ci:`/`docs:`/`build:`-only changes wait for the next real release.
 - Optional: a weekly "unreleased changes" line in the fleet report (it already lists commits since the last tag) so nothing sits unreleased by accident.
 
-## Clean-up this proposal implies
+## Clean-up done with this decision
 
-| Item | Action | Needs OK |
+| Item | Action | Where |
 |---|---|---|
-| `core-api 2.2.0-rc.1` on GitHub Packages | delete that package version | yes (deletion) |
-| CHANGELOG.md drift | per Decision D | via PRs |
-| `slop-1.0.0.jar` name | `base.archivesName = "BGSSlop"` (pilot only, optional) | via PR |
-| Guard | push `feat/major-version-guard`, release build-logic v2.4.0 | via PR |
+| `core-api 2.2.0-rc.1` on GitHub Packages | delete that package version | done |
+| CHANGELOG.md drift | pointer to Releases | PR per repo |
+| `slop-1.0.0.jar` name | `base.archivesName = "BGSSlop"` | slop PR |
+| Guard | `release.yml` `major` input, build-logic v2.4.0 | this PR |
