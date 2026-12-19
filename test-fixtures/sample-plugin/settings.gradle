@@ -1,1 +1,7 @@
+// Resolves the BGS convention plugins from this repository's own source (unpublished),
+// so self-test exercises exactly what is being released.
+pluginManagement {
+    includeBuild("../..")
+}
+
 rootProject.name = "sample-plugin"

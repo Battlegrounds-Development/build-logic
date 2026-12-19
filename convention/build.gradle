@@ -1,0 +1,18 @@
+// Precompiled Groovy script plugins in src/main/groovy; plugin id = file name.
+plugins {
+    id "groovy-gradle-plugin"
+    id "maven-publish"
+}
+
+// Bake the catalog versions into the plugin jar so the plugins' defaults
+// always match the published catalog of the same release.
+def bgsVersions = tasks.register("bgsVersions", WriteProperties) {
+    destinationFile = layout.buildDirectory.file("generated/bgs-versions/bgs/versions.properties")
+    property("paper", libs.versions.paper)
+    property("junit", libs.versions.junit)
+    property("checkstyle", libs.versions.checkstyle)
+    property("jacoco", libs.versions.jacoco)
+    property("java", libs.versions.java)
+}
+
+sourceSets.main.resources.srcDir(bgsVersions.map { it.destinationFile.get().asFile.parentFile.parentFile })
