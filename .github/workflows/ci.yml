@@ -136,6 +136,7 @@ jobs:
           retention-days: ${{ inputs.snapshot-retention-days }}
 
       - name: SonarCloud analysis
+        id: sonar
         # Secrets are unavailable to fork and Dependabot PRs, so the token check also skips those.
         if: inputs.sonar && env.SONAR_TOKEN != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         continue-on-error: ${{ !inputs.sonar-blocking }}
@@ -157,6 +158,14 @@ jobs:
             -Dsonar.organization="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" \
             -Dsonar.projectKey="${{ github.repository_owner }}_${{ github.event.repository.name }}" \
             -Dsonar.qualitygate.wait=${{ inputs.sonar-blocking }}
+
+      - name: Report advisory Sonar failure
+        if: steps.sonar.outcome == 'failure'
+        run: |
+          msg="SonarCloud analysis failed (advisory, not blocking). Check the 'SonarCloud analysis' step log."
+          echo "::warning title=SonarCloud::$msg"
+          echo "> [!WARNING]" >> "$GITHUB_STEP_SUMMARY"
+          echo "> $msg" >> "$GITHUB_STEP_SUMMARY"
 
   security:
     name: Dependency security
@@ -187,6 +196,7 @@ jobs:
           build-root-directory: ${{ inputs.project-dir }}
 
       - name: Dependency review
+        id: review
         if: github.event_name == 'pull_request'
         continue-on-error: ${{ !inputs.security-blocking }}
         uses: actions/dependency-review-action@v5
@@ -198,8 +208,23 @@ jobs:
         uses: snyk/actions/setup@v1.0.0
 
       - name: Snyk test
+        id: snyk
         if: env.SNYK_TOKEN != ''
         continue-on-error: ${{ !inputs.security-blocking }}
         run: |
           chmod +x gradlew
           snyk test --severity-threshold=high
+
+      - name: Report advisory security findings
+        if: steps.review.outcome == 'failure' || steps.snyk.outcome == 'failure'
+        env:
+          REVIEW: ${{ steps.review.outcome }}
+          SNYK: ${{ steps.snyk.outcome }}
+        run: |
+          for pair in "Dependency review:$REVIEW" "Snyk:$SNYK"; do
+            name="${pair%%:*}"; outcome="${pair#*:}"
+            [[ "$outcome" == "failure" ]] || continue
+            msg="$name reported problems (advisory, not blocking). Check the '$name' step log."
+            echo "::warning title=$name::$msg"
+            printf '> [!WARNING]\n> %s\n\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
+          done
