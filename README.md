@@ -98,6 +98,34 @@ Inputs: `java-version`, `project-dir`, `publish` (false), `jar-glob` (`build/lib
 
 [`.github/release.yml`](.github/release.yml) sorts the auto-generated notes by PR label: Features, Fixes, Dependencies (Dependabot's `dependencies` label), CI / Build, Docs, then Other. GitHub reads this file only from **each repository's own** default branch. Unlike issue templates, it is not inherited from the org `.github` repo, so **copy it into every plugin repo** next to the workflow callers.
 
+### `pr-hygiene.yml`: PR titles and release-note labels
+
+The release-note categories above depend on labels, and PRs are rarely labelled by hand. This workflow checks that the **PR title** is a Conventional Commit and applies the matching label for you.
+
+```yaml
+# <plugin>/.github/workflows/pr-hygiene.yml
+name: PR hygiene
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]   # `edited` re-checks after a title fix
+permissions:
+  contents: read
+  pull-requests: write  # add/remove the label on the PR
+  issues: write         # create missing labels (labels live in the issues API)
+jobs:
+  hygiene:
+    uses: Battlegrounds-Development/build-logic/.github/workflows/pr-hygiene.yml@v2
+    # with:
+    #   blocking: true   # fail the check on a bad title (default: advisory warning)
+```
+
+- **Title check:** the expected format is `type(scope)!: subject`, where type is one of `feat fix docs ci build deps chore refactor perf test revert`. Scope and `!` are optional. An invalid title gives a warning annotation and a job summary that explains the format, and the job stays green. Set `blocking: true` to fail the job instead.
+- **Labels:** `feat` → `feature`, `fix` → `fix`, `deps` (as the type or scope, e.g. `build(deps): …`) or any Dependabot PR → `dependencies`, `ci`/`build` → `ci`, `docs` → `docs`. Other types get no label and land under *Other changes*. Missing labels are created with `gh label create --force`. If an edit changes the type, the label implied by the old title is removed. Labels added by hand are never touched.
+- **Forks:** `pull_request` runs from forks get a read-only token, so labelling is skipped with a notice. The title check still runs. If the caller grants only `contents: read`, labelling warns instead of failing.
+- With rebase merges every commit is kept. The PR title drives only the label and the release-notes line, but writing commits in the same style keeps history consistent.
+
+Inputs: `blocking` (false), `label` (true). build-logic dogfoods it via [`pr-hygiene-self.yml`](.github/workflows/pr-hygiene-self.yml).
+
 ## Plugin build requirements
 
 - Gradle wrapper committed and executable (`git update-index --chmod=+x gradlew`).
