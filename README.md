@@ -4,7 +4,10 @@ Shared CI/CD for Battlegrounds-Development Gradle plugins.
 
 ## Reusable workflows
 
-Pin callers to the major tag (`@v1`). Breaking changes ship as `v2`.
+Pin callers to the major tag (`@v2`). Breaking changes ship as a new major.
+
+> **v1 → v2:** callers must grant more permissions (below). v2 also resolves BGS artifacts from
+> GitHub Packages, so every Gradle invocation gets `GITHUB_TOKEN`/`GITHUB_ACTOR` in its environment.
 
 ### `ci.yml` — every PR and push to `main`
 
@@ -16,21 +19,26 @@ on:
   push:
     branches: [main]
 permissions:
-  contents: write
-  pull-requests: read
+  contents: write       # dependency graph submission on main
+  packages: read        # resolve BGS artifacts from GitHub Packages
+  pull-requests: write  # sticky CI summary comment
+  checks: write         # test result annotations
 jobs:
   ci:
-    uses: Battlegrounds-Development/build-logic/.github/workflows/ci.yml@v1
+    uses: Battlegrounds-Development/build-logic/.github/workflows/ci.yml@v2
     secrets: inherit
 ```
 
 | Job | What it does | Blocks? |
 |---|---|---|
-| Build & test | `./gradlew build` (compile, tests, checkstyle if applied, JaCoCo), coverage table in the job summary, snapshot jar artifact on `main` | **Yes** |
-| SonarCloud | Analysis + PR decoration, project key `Battlegrounds-Development_<repo>` | No, unless `sonar-blocking: true` |
-| Dependency security | Snyk (`high`+), GitHub dependency review on PRs, dependency graph submission on `main` | No, unless `security-blocking: true` |
+| Build & test | `./gradlew build` (compile, tests, checkstyle if applied, JaCoCo), failed-test annotations, coverage + test tables in the job summary, plugin jar uploaded as an artifact on **every** run (PRs 7 days, `main` 14 days), then SonarCloud | **Yes** — make this the required check. Sonar inside it is advisory unless `sonar-blocking: true` |
+| Dependency security | Snyk (`high`+, `runtimeClasspath` only) and GitHub dependency review on PRs | No, unless `security-blocking: true` |
+| Dependency graph | Dependency graph submission (push to `main` only) | No, unless `security-blocking: true` |
+| PR summary | One sticky comment per PR (updated in place): build result, test counts, line coverage, jar download link, Sonar / dependency review / Snyk status. Same-repo PRs only; can never fail CI | No |
 
-Inputs: `java-version` (21), `project-dir` (`.`), `sonar`, `sonar-blocking`, `security`, `security-blocking`, `snapshot-retention-days` (14).
+Sonar runs only when `SONAR_TOKEN` is available (not on fork/Dependabot PRs) and then checks out full history; otherwise a shallow clone is used. Snyk is skipped without `SNYK_TOKEN`. Advisory failures show as warning annotations, in the job summary and as ⚠️ in the PR comment.
+
+Inputs: `java-version` (21), `project-dir` (`.`), `jar-glob` (`build/libs/*.jar`), `sonar`, `sonar-blocking`, `security`, `security-blocking`, `snapshot-retention-days` (14), `pr-retention-days` (7).
 
 ### `release.yml` — tags
 
@@ -41,17 +49,20 @@ on:
   push:
     tags: ["v*"]
 permissions:
-  contents: write
-  packages: write
+  contents: write       # GitHub Release
+  packages: write       # resolve from / publish to GitHub Packages
+  id-token: write       # build provenance attestation
+  attestations: write
 jobs:
   release:
-    uses: Battlegrounds-Development/build-logic/.github/workflows/release.yml@v1
+    uses: Battlegrounds-Development/build-logic/.github/workflows/release.yml@v2
     secrets: inherit
 ```
 
 - `vX.Y.Z` → GitHub Release; `vX.Y.Z-rc.N` → pre-release.
 - Gradle receives `-Pversion=<tag without v>`, so keep the dev version in `gradle.properties`, not `build.gradle`.
-- `publish: true` also runs `./gradlew publish` (GitHub Packages) once the project defines a publication.
+- Order: build → **draft** release with the jars → provenance attestation (`gh attestation verify <jar> -R <owner>/<repo>`) → `./gradlew publish` (if `publish: true`) → un-draft. If anything fails after the draft is created, the draft is deleted (the tag stays) so no public release exists without its package; fix and re-run.
+- Only the highest final `vX.Y.Z` tag in the repo is marked **Latest**; patching an older line or an RC never steals it.
 
 Inputs: `java-version`, `project-dir`, `publish` (false), `jar-glob` (`build/libs/*.jar`), `tag`, `dry-run` (testing).
 
