@@ -186,8 +186,10 @@ jobs:
           comment: false
           require_tests: false
 
+      # act's local artifact server cannot handle upload-artifact v7 (proto field
+      # mime_type), so uploads are skipped when running under nektos/act.
       - name: Upload test reports
-        if: failure()
+        if: failure() && !env.ACT
         uses: actions/upload-artifact@v7
         with:
           name: test-reports-${{ github.run_attempt }}
@@ -230,6 +232,7 @@ jobs:
 
       - name: Upload plugin jar
         id: upload
+        if: ${{ !env.ACT }}
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.jar.outputs.name }}
@@ -458,8 +461,8 @@ jobs:
           fi
           coverage="${COVERAGE:+$COVERAGE% lines}"
           security_cell() {
-            if [[ -n "$1" ]]; then echo "$1"
-            elif [[ "$SECURITY" == "skipped" ]]; then echo "⏭️ skipped (disabled)"
+            if [[ "$SECURITY" == "skipped" ]]; then echo "⏭️ skipped (disabled)"
+            elif [[ -n "$1" ]]; then echo "$1"
             else echo "⚠️ job $SECURITY · [see run]($RUN_URL)"; fi
           }
           {
