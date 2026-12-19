@@ -1,0 +1,8 @@
+# actionlint configuration (picked up by the self-test job and local `actionlint` runs).
+paths:
+  .github/workflows/**/*.yml:
+    ignore:
+      # job.workflow_repository / job.workflow_sha are documented GitHub contexts (the repo and commit
+      # of the reusable workflow defining the job) that actionlint 1.7.12 does not know yet.
+      # Remove once actionlint ships them.
+      - 'property "workflow_(repository|sha)" is not defined in object type \{check_run_id'

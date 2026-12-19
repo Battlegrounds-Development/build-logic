@@ -22,7 +22,14 @@
 #                      (advisory unless sonar-blocking). "Build & test" is the only gating check.
 #   security         : Snyk + GitHub dependency review (PRs). Advisory unless security-blocking.
 #   dependency-graph : dependency graph submission on push to main. Advisory unless security-blocking.
-#   report           : one sticky PR comment summarising everything (same-repo PRs only; never fails CI).
+#   dashboard        : "CI dashboard": combined overview of every check in its job summary and, on
+#                      same-repo PRs, ONE sticky comment edited in place. Never fails CI.
+#
+# Dashboards: each job renders its own results in its job summary (tests + failures, coverage incl.
+# changed lines on PRs, checkstyle, plugin.yml, Sonar quality gate + new-code metrics, artifact,
+# dependency review, Snyk) with .github/scripts/bgs_report.py from build-logic. Reusable workflows run
+# in the caller's checkout, so each job downloads that script from job.workflow_repository at
+# job.workflow_sha: always the same commit as the workflow the caller pinned (e.g. @v2).
 #
 # Every Gradle invocation gets GITHUB_TOKEN/GITHUB_ACTOR so builds can resolve BGS artifacts
 # from GitHub Packages (maven.pkg.github.com).
@@ -88,26 +95,39 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
       GITHUB_ACTOR: ${{ github.actor }}
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-      # Secrets are unavailable to fork and Dependabot PRs, so the token check also skips those.
-      RUN_SONAR: ${{ inputs.sonar && secrets.SONAR_TOKEN != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL || 'https://sonarcloud.io' }}
+      SONAR_PROJECT: ${{ github.repository_owner }}_${{ github.event.repository.name }}
     outputs:
-      tests-passed: ${{ steps.metrics.outputs.passed }}
-      tests-failed: ${{ steps.metrics.outputs.failed }}
-      tests-skipped: ${{ steps.metrics.outputs.skipped }}
-      tests-found: ${{ steps.metrics.outputs.found }}
-      coverage: ${{ steps.metrics.outputs.coverage }}
-      jar-name: ${{ steps.jar.outputs.label }}
-      jar-url: ${{ steps.upload.outputs.artifact-url }}
-      jar-retention: ${{ steps.jar.outputs.retention }}
-      sonar: ${{ steps.sonar-status.outputs.cell }}
+      dashboard: ${{ steps.dashboard.outputs.dashboard }}
     defaults:
       run:
         working-directory: ${{ inputs.project-dir }}
     steps:
       - uses: actions/checkout@v7
         with:
-          # Full history only when Sonar needs blame / new-code detection.
-          fetch-depth: 0 # tags + history: Sonar blame and git-describe versions
+          fetch-depth: 0 # tags + history: git-describe versions, Sonar blame, changed-line coverage
+
+      - name: Fetch BGS report tooling
+        # Reusable workflows run in the caller's checkout, so the dashboard script is fetched from
+        # build-logic at the exact commit this workflow file was loaded from (job.workflow_sha).
+        continue-on-error: true # dashboards are best-effort and must never fail CI
+        working-directory: .
+        env:
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dest="$RUNNER_TEMP/bgs-tooling"
+          mkdir -p "$dest"
+          local_copy="$GITHUB_WORKSPACE/.github/scripts/bgs_report.py"
+          if [[ ( -z "$WF_REPO" || "$WF_REPO" == "$GITHUB_REPOSITORY" ) && -f "$local_copy" ]]; then
+            cp "$local_copy" "$dest/" # build-logic running its own workflow (self-test, act)
+          else
+            gh api -H "Accept: application/vnd.github.raw" \
+              "repos/${WF_REPO:-Battlegrounds-Development/build-logic}/contents/.github/scripts/bgs_report.py?ref=${WF_SHA:-v2}" \
+              > "$dest/bgs_report.py"
+          fi
+          echo "BGS_REPORT=$dest/bgs_report.py" >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@v6
         with:
@@ -121,57 +141,13 @@ jobs:
           add-job-summary: on-failure
 
       - name: Build
+        id: build
         run: |
+          set -o pipefail
           chmod +x gradlew
-          ./gradlew build --no-daemon
-
-      - name: Test & coverage metrics
-        id: metrics
-        if: ${{ !cancelled() }}
-        shell: python3 {0}
-        run: |
-          import glob, os, xml.etree.ElementTree as ET
-
-          tests = failed = skipped = 0
-          suites = glob.glob("**/build/test-results/**/TEST-*.xml", recursive=True)
-          for path in suites:
-              root = ET.parse(path).getroot()
-              for suite in ([root] if root.tag == "testsuite" else root.iter("testsuite")):
-                  tests += int(suite.get("tests", 0))
-                  failed += int(suite.get("failures", 0)) + int(suite.get("errors", 0))
-                  skipped += int(suite.get("skipped", 0))
-
-          reports = glob.glob("**/build/reports/jacoco/**/*.xml", recursive=True)
-          out = ["### Test coverage (JaCoCo)", ""]
-          if not reports:
-              out.append("_No JaCoCo report produced._")
-          line_missed = line_covered = 0
-          for path in reports:
-              root = ET.parse(path).getroot()
-              if root.tag != "report":
-                  continue
-              counters = {c.get("type"): c for c in root.findall("counter")}
-              out += [f"`{path}`", "", "| Metric | Covered |", "|---|---|"]
-              for kind in ("LINE", "BRANCH", "METHOD", "CLASS"):
-                  c = counters.get(kind)
-                  if c is None:
-                      continue
-                  missed, covered = int(c.get("missed")), int(c.get("covered"))
-                  if kind == "LINE":
-                      line_missed += missed
-                      line_covered += covered
-                  total = missed + covered
-                  out.append(f"| {kind.title()} | {covered / total * 100:.1f}% ({covered}/{total}) |" if total else f"| {kind.title()} | n/a |")
-              out.append("")
-          line_total = line_missed + line_covered
-          coverage = f"{line_covered / line_total * 100:.1f}" if line_total else ""
-
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
-              fh.write("\n".join(out) + "\n")
-          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
-              fh.write(f"found={'true' if suites else 'false'}\n")
-              fh.write(f"passed={tests - failed - skipped}\nfailed={failed}\nskipped={skipped}\n")
-              fh.write(f"coverage={coverage}\n")
+          # --continue: a failing task (e.g. one test) still lets checkstyle, other modules and the
+          # jar run, so the dashboard can report everything. The log is parsed for the cause.
+          ./gradlew build --no-daemon --continue 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"
 
       - name: Test annotations
         if: ${{ !cancelled() }}
@@ -180,8 +156,7 @@ jobs:
         with:
           report_paths: ${{ inputs.project-dir }}/**/build/test-results/**/TEST-*.xml
           annotate_only: true
-          job_summary: true
-          detailed_summary: true
+          job_summary: false # the BGS dashboard renders totals, per-class tables and failures
           include_passed: false
           comment: false
           require_tests: false
@@ -242,16 +217,27 @@ jobs:
           overwrite: true
           retention-days: ${{ steps.jar.outputs.retention }}
 
+      - name: SonarCloud preflight
+        id: sonar-preflight
+        if: success()
+        continue-on-error: true
+        env:
+          SONAR_ENABLED: ${{ inputs.sonar }}
+          # Secrets are unavailable to fork and Dependabot PRs.
+          IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        # Validates the token first, so an expired/revoked token shows as
+        # "skipped (no valid SONAR_TOKEN)" with a fix hint instead of a scanner stack trace.
+        run: python3 "$BGS_REPORT" sonar-preflight
+
       - name: SonarCloud analysis
         id: sonar
-        if: env.RUN_SONAR == 'true'
+        if: success() && steps.sonar-preflight.outputs.state == 'run'
         continue-on-error: ${{ !inputs.sonar-blocking }}
         env:
-          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL || 'https://sonarcloud.io' }}
           SONAR_ORG: ${{ github.repository_owner }}
-          SONAR_PROJECT: ${{ github.repository_owner }}_${{ github.event.repository.name }}
           QG_WAIT: ${{ inputs.sonar-blocking }}
         run: |
+          set -o pipefail
           cat > "$RUNNER_TEMP/sonar.init.gradle" <<EOF
           initscript {
               repositories { gradlePluginPortal() }
@@ -266,40 +252,29 @@ jobs:
             -Dsonar.host.url="$SONAR_HOST_URL" \
             -Dsonar.organization="${SONAR_ORG,,}" \
             -Dsonar.projectKey="$SONAR_PROJECT" \
-            -Dsonar.qualitygate.wait="$QG_WAIT"
+            -Dsonar.qualitygate.wait="$QG_WAIT" 2>&1 | tee "$RUNNER_TEMP/sonar.log"
 
-      - name: Sonar status
-        id: sonar-status
+      - name: Dashboard
+        id: dashboard
         if: ${{ !cancelled() }}
+        continue-on-error: true # reporting must never fail the build
         env:
-          OUTCOME: ${{ steps.sonar.outcome }}
-          ENABLED: ${{ inputs.sonar }}
-          HAS_TOKEN: ${{ secrets.SONAR_TOKEN != '' }}
-          BLOCKING: ${{ inputs.sonar-blocking }}
-          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL || 'https://sonarcloud.io' }}
-          SONAR_PROJECT: ${{ github.repository_owner }}_${{ github.event.repository.name }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          BUILD_LOG: ${{ runner.temp }}/gradle-build.log
+          JAR_PATHS: ${{ steps.jar.outputs.paths }}
+          JAR_LABEL: ${{ steps.jar.outputs.label }}
+          JAR_URL: ${{ steps.upload.outputs.artifact-url }}
+          JAR_RETENTION: ${{ steps.jar.outputs.retention }}
+          SONAR_STATE: ${{ steps.sonar-preflight.outputs.state || (inputs.sonar && 'skipped' || 'disabled') }}
+          SONAR_REASON: ${{ steps.sonar-preflight.outputs.reason }}
+          SONAR_OUTCOME: ${{ steps.sonar.outcome }}
+          SONAR_LOG: ${{ runner.temp }}/sonar.log
+          SONAR_BLOCKING: ${{ inputs.sonar-blocking }}
+          SONAR_BRANCH: ${{ github.event_name == 'push' && github.ref_name || '' }}
+          SECURITY_ENABLED: ${{ inputs.security }}
           PR: ${{ github.event.pull_request.number }}
-        run: |
-          dashboard="$SONAR_HOST_URL/summary/new_code?id=$SONAR_PROJECT${PR:+&pullRequest=$PR}"
-          if [[ "$RUN_SONAR" != "true" ]]; then
-            if [[ "$ENABLED" != "true" ]]; then cell="⏭️ skipped (disabled)"
-            elif [[ "$HAS_TOKEN" != "true" ]]; then cell="⏭️ skipped (no token)"
-            else cell="⏭️ skipped (fork PR)"; fi
-          else
-            case "$OUTCOME" in
-              success) cell="✅ passed · [dashboard]($dashboard)" ;;
-              failure)
-                if [[ "$BLOCKING" == "true" ]]; then cell="❌ failed · [dashboard]($dashboard)"
-                else
-                  cell="⚠️ advisory failure · see run"
-                  msg="SonarCloud analysis failed (advisory, not blocking). Check the 'SonarCloud analysis' step log."
-                  echo "::warning title=SonarCloud::$msg"
-                  printf '> [!WARNING]\n> %s\n\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
-                fi ;;
-              *) cell="⏭️ skipped (build failed)" ;;
-            esac
-          fi
-          echo "cell=$cell" >> "$GITHUB_OUTPUT"
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 "$BGS_REPORT" build
 
   security:
     name: Dependency security
@@ -315,13 +290,33 @@ jobs:
       GITHUB_ACTOR: ${{ github.actor }}
       SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
     outputs:
-      review: ${{ steps.status.outputs.review }}
-      snyk: ${{ steps.status.outputs.snyk }}
+      dashboard: ${{ steps.status.outputs.dashboard }}
     defaults:
       run:
         working-directory: ${{ inputs.project-dir }}
     steps:
       - uses: actions/checkout@v7
+
+      - name: Fetch BGS report tooling
+        # Same as in "Build & test": the script at the commit this workflow was loaded from.
+        continue-on-error: true
+        working-directory: .
+        env:
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dest="$RUNNER_TEMP/bgs-tooling"
+          mkdir -p "$dest"
+          local_copy="$GITHUB_WORKSPACE/.github/scripts/bgs_report.py"
+          if [[ ( -z "$WF_REPO" || "$WF_REPO" == "$GITHUB_REPOSITORY" ) && -f "$local_copy" ]]; then
+            cp "$local_copy" "$dest/"
+          else
+            gh api -H "Accept: application/vnd.github.raw" \
+              "repos/${WF_REPO:-Battlegrounds-Development/build-logic}/contents/.github/scripts/bgs_report.py?ref=${WF_SHA:-v2}" \
+              > "$dest/bgs_report.py"
+          fi
+          echo "BGS_REPORT=$dest/bgs_report.py" >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@v6
         with:
@@ -349,37 +344,25 @@ jobs:
           # Only what the plugin jar ships. compileOnly/test deps (paper-api and its
           # transitive libs) are provided by the server and not ours to patch.
           # Args after `--` go to Gradle; Snyk's init script is not configuration-cache compatible.
-          snyk test --all-sub-projects --severity-threshold=high --configuration-matching='^runtimeClasspath$' -- --no-configuration-cache
+          snyk test --all-sub-projects --severity-threshold=high --configuration-matching='^runtimeClasspath$' \
+            --json-file-output="$RUNNER_TEMP/snyk.json" -- --no-configuration-cache
 
-      - name: Report status
+      - name: Dashboard
         id: status
         if: ${{ !cancelled() }}
+        continue-on-error: true # reporting must never fail CI
         env:
-          REVIEW: ${{ steps.review.outcome }}
-          SNYK: ${{ steps.snyk.outcome }}
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+          REVIEW_OUTCOME: ${{ steps.review.outcome }}
+          # JSON outputs are passed through env, never inlined into the script.
+          REVIEW_VULNERABLE: ${{ steps.review.outputs.vulnerable-changes }}
+          REVIEW_DENIED: ${{ steps.review.outputs.denied-changes }}
+          REVIEW_LICENSES: ${{ steps.review.outputs.invalid-license-changes }}
+          SNYK_OUTCOME: ${{ steps.snyk.outcome }}
+          SNYK_JSON: ${{ runner.temp }}/snyk.json
           HAS_SNYK_TOKEN: ${{ env.SNYK_TOKEN != '' }}
-          BLOCKING: ${{ inputs.security-blocking }}
-        run: |
-          fail_cell() {
-            [[ "$BLOCKING" == "true" ]] && return # caller falls back to the ❌ cell
-            local msg="$1 reported problems (advisory, not blocking). Check the '$1' step log."
-            echo "::warning title=$1::$msg"
-            printf '> [!WARNING]\n> %s\n\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
-            cell="⚠️ advisory failure · see run"
-          }
-          cell=""
-          case "$REVIEW" in
-            success) review="✅ no new vulnerable deps" ;;
-            failure) fail_cell "Dependency review"; review="${cell:-❌ failed · see run}" ;;
-            *) review="⏭️ skipped (not a PR)" ;;
-          esac
-          cell=""
-          case "$SNYK" in
-            success) snyk="✅ no high/critical issues" ;;
-            failure) fail_cell "Snyk test"; snyk="${cell:-❌ failed · see run}" ;;
-            *) if [[ "$HAS_SNYK_TOKEN" == "true" ]]; then snyk="⏭️ skipped"; else snyk="⏭️ skipped (no token)"; fi ;;
-          esac
-          { echo "review=$review"; echo "snyk=$snyk"; } >> "$GITHUB_OUTPUT"
+          SECURITY_BLOCKING: ${{ inputs.security-blocking }}
+        run: python3 "$BGS_REPORT" security
 
   dependency-graph:
     name: Dependency graph
@@ -410,81 +393,70 @@ jobs:
           build-root-directory: ${{ inputs.project-dir }}
           additional-arguments: --no-configuration-cache
 
-      - name: Report advisory failure
-        if: steps.submission.outcome == 'failure'
+      - name: Dashboard
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOME: ${{ steps.submission.outcome }}
+          GRAPH_URL: ${{ github.server_url }}/${{ github.repository }}/network/dependencies
         run: |
-          msg="Dependency graph submission failed (advisory, not blocking). Is the dependency graph enabled in Settings > Code security?"
-          echo "::warning title=Dependency graph::$msg"
-          printf '> [!WARNING]\n> %s\n\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$OUTCOME" == "success" ]]; then
+            line="✅ Gradle dependencies submitted · [dependency graph]($GRAPH_URL) · Dependabot alerts now cover them"
+          else
+            line="⚠️ Submission failed (advisory). Most often the dependency graph is disabled: Settings → Code security → Dependency graph."
+            echo "::warning title=Dependency graph::Dependency graph submission failed (advisory, not blocking). Is the dependency graph enabled in Settings > Code security?"
+          fi
+          printf '## BGS CI · Dependency graph\n\n%s\n' "$line" >> "$GITHUB_STEP_SUMMARY"
 
-  report:
-    name: PR summary
+  dashboard:
+    name: CI dashboard
     needs: [build, security]
-    # Fork PRs get a read-only token, so only same-repo PRs are commented on.
-    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      pull-requests: write
+      contents: read # sparse checkout (build-logic self-test only has the script locally)
+      pull-requests: write # sticky PR comment
     steps:
-      - name: Compose comment
+      # Only build-logic itself has .github/scripts; in plugin repos this checks out nothing.
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+
+      - name: Fetch BGS report tooling
+        # Same as in "Build & test": the script at the commit this workflow was loaded from.
+        continue-on-error: true
         env:
-          SHA: ${{ github.event.pull_request.head.sha }}
-          BUILD: ${{ needs.build.result }}
-          FOUND: ${{ needs.build.outputs.tests-found }}
-          PASSED: ${{ needs.build.outputs.tests-passed }}
-          FAILED: ${{ needs.build.outputs.tests-failed }}
-          SKIPPED: ${{ needs.build.outputs.tests-skipped }}
-          COVERAGE: ${{ needs.build.outputs.coverage }}
-          JAR_NAME: ${{ needs.build.outputs.jar-name }}
-          JAR_URL: ${{ needs.build.outputs.jar-url }}
-          JAR_RETENTION: ${{ needs.build.outputs.jar-retention }}
-          SONAR: ${{ needs.build.outputs.sonar }}
-          SECURITY: ${{ needs.security.result }}
-          REVIEW: ${{ needs.security.outputs.review }}
-          SNYK: ${{ needs.security.outputs.snyk }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          case "$BUILD" in
-            success) headline="✅ build passed" ;;
-            failure) headline="❌ build failed" ;;
-            cancelled) headline="⚪ build cancelled" ;;
-            *) headline="⚪ build $BUILD" ;;
-          esac
-          if [[ "$FOUND" == "true" ]]; then
-            [[ "$FAILED" == "0" ]] && icon="✅" || icon="❌"
-            tests="$icon $PASSED passed · $FAILED failed · $SKIPPED skipped"
-          elif [[ "$BUILD" == "success" ]]; then
-            tests="✅ build passed · no test results"
+          dest="$RUNNER_TEMP/bgs-tooling"
+          mkdir -p "$dest"
+          local_copy="$GITHUB_WORKSPACE/.github/scripts/bgs_report.py"
+          if [[ ( -z "$WF_REPO" || "$WF_REPO" == "$GITHUB_REPOSITORY" ) && -f "$local_copy" ]]; then
+            cp "$local_copy" "$dest/"
           else
-            tests="❌ build failed before tests ran · [see run]($RUN_URL)"
+            gh api -H "Accept: application/vnd.github.raw" \
+              "repos/${WF_REPO:-Battlegrounds-Development/build-logic}/contents/.github/scripts/bgs_report.py?ref=${WF_SHA:-v2}" \
+              > "$dest/bgs_report.py"
           fi
-          coverage="${COVERAGE:+$COVERAGE% lines}"
-          security_cell() {
-            if [[ "$SECURITY" == "skipped" ]]; then echo "⏭️ skipped (disabled)"
-            elif [[ -n "$1" ]]; then echo "$1"
-            else echo "⚠️ job $SECURITY · [see run]($RUN_URL)"; fi
-          }
-          {
-            echo "<!-- bgs-ci -->"
-            echo "### BGS CI · \`${SHA::7}\` · $headline"
-            if [[ -n "$JAR_URL" ]]; then
-              echo "**📦 Test jar:** [$JAR_NAME]($JAR_URL) · expires in $JAR_RETENTION days"
-            fi
-            echo
-            echo "| Check | Result |"
-            echo "|---|---|"
-            echo "| Build & tests | $tests |"
-            echo "| Coverage | ${coverage:-n/a} |"
-            echo "| SonarCloud | ${SONAR:-⏭️ not run} |"
-            echo "| Dependency review | $(security_cell "$REVIEW") |"
-            echo "| Snyk | $(security_cell "$SNYK") |"
-            echo
-            echo "<sub>Advisory checks never block merge · [run]($RUN_URL)</sub>"
-          } > "$RUNNER_TEMP/bgs-ci-comment.md"
-          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/bgs-ci-comment.md"
+          echo "BGS_REPORT=$dest/bgs_report.py" >> "$GITHUB_ENV"
+
+      - name: Compose overview
+        continue-on-error: true # reporting must never fail CI
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          SECURITY_RESULT: ${{ needs.security.result }}
+          BUILD_DASHBOARD: ${{ needs.build.outputs.dashboard }}
+          SECURITY_DASHBOARD: ${{ needs.security.outputs.dashboard }}
+          BGS_COMMENT_FILE: ${{ runner.temp }}/bgs-ci-comment.md
+        run: python3 "$BGS_REPORT" dashboard
 
       - name: Post sticky comment
+        # Fork PRs get a read-only token, so only same-repo PRs are commented on.
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         continue-on-error: true # commenting must never fail CI
         uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         with:
