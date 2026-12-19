@@ -947,15 +947,25 @@ def snyk_markdown(s: dict | None, outcome: str, has_token: bool) -> tuple[str, t
     return "\n".join(out) + "\n", ((FAIL if blocking else WARN), summ + ("" if blocking else " (advisory)"))
 
 
+def as_change_list(value) -> list[dict]:
+    """dependency-review outputs are lists of changes, except license changes, which are an
+    object of lists ({"forbidden": [...], "unresolved": [...], "unlicensed": [...]})."""
+    if isinstance(value, list):
+        return [c for c in value if isinstance(c, dict)]
+    if isinstance(value, dict):
+        return [c for v in value.values() for c in as_change_list(v)]
+    return []
+
+
 def review_markdown(outcome: str, is_pr: bool) -> tuple[str, tuple[str, str]]:
     blocking = env("SECURITY_BLOCKING") == "true"
     if not is_pr:
         return "⏭️ Dependency review runs on pull requests only.\n", (SKIP, "PRs only")
     if outcome in ("", "skipped"):
         return "⏭️ Dependency review did not run.\n", (SKIP, "not run")
-    vuln = load_json_env("REVIEW_VULNERABLE") or []
-    denied = load_json_env("REVIEW_DENIED") or []
-    lic = load_json_env("REVIEW_LICENSES") or []
+    vuln = as_change_list(load_json_env("REVIEW_VULNERABLE"))
+    denied = as_change_list(load_json_env("REVIEW_DENIED"))
+    lic = as_change_list(load_json_env("REVIEW_LICENSES"))
     out = ["Dependencies added or changed by this PR, checked against the GitHub Advisory Database · fail threshold **high**"]
     rows = []
     for c in vuln:
