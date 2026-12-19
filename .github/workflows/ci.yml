@@ -54,6 +54,12 @@ on:
         description: Run SonarCloud analysis (skipped automatically when SONAR_TOKEN is absent).
         type: boolean
         default: true
+      sonar-host-url:
+        description: >-
+          SonarCloud server. A plain input, not a secret: a secret equal to "https://sonarcloud.io"
+          makes GitHub mask every Sonar link and drop the dashboard output.
+        type: string
+        default: https://sonarcloud.io
       sonar-blocking:
         description: Fail the workflow when the Sonar quality gate fails.
         type: boolean
@@ -97,7 +103,7 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
       GITHUB_ACTOR: ${{ github.actor }}
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-      SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL || 'https://sonarcloud.io' }}
+      SONAR_HOST_URL: ${{ inputs.sonar-host-url }}
       SONAR_PROJECT: ${{ github.repository_owner }}_${{ github.event.repository.name }}
     outputs:
       dashboard: ${{ steps.dashboard.outputs.dashboard }}
@@ -252,12 +258,17 @@ jobs:
               apply plugin: org.sonarqube.gradle.SonarQubePlugin
           }
           EOF
+          # New Code = "Previous version" (free plan): report the last release as the project
+          # version, so new code is everything since that release, not just the last commit.
+          release="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
+          version_arg=()
+          [[ -n "$release" ]] && version_arg=(-Dsonar.projectVersion="${release#v}")
           # The Sonar Gradle plugin is not configuration-cache compatible.
           ./gradlew sonar --no-daemon --no-configuration-cache --init-script "$RUNNER_TEMP/sonar.init.gradle" \
             -Dsonar.host.url="$SONAR_HOST_URL" \
             -Dsonar.organization="${SONAR_ORG,,}" \
             -Dsonar.projectKey="$SONAR_PROJECT" \
-            -Dsonar.qualitygate.wait="$QG_WAIT" 2>&1 | tee "$RUNNER_TEMP/sonar.log"
+            -Dsonar.qualitygate.wait="$QG_WAIT" "${version_arg[@]}" 2>&1 | tee "$RUNNER_TEMP/sonar.log"
 
       - name: Dashboard
         id: dashboard
