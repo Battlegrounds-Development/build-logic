@@ -22,16 +22,53 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # no step pushes; keep the token out of .git/config
       - uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
+
+  zizmor:
+    name: zizmor (advisory)
+    # Static security audit of the workflows (template injection, permissions, pinning, ...).
+    # Advisory: findings land in the job summary and never fail the run.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # no step pushes; keep the token out of .git/config
+      - name: Audit workflows
+        env:
+          GH_TOKEN: ${{ github.token }} # online audits (impostor commits, known-vulnerable actions)
+          ZIZMOR_VERSION: "1.33.1"
+        run: |
+          set +e
+          pipx run --spec "zizmor==$ZIZMOR_VERSION" zizmor --format plain --color never .github/workflows/ \
+            > "$RUNNER_TEMP/zizmor.txt" 2>&1
+          rc=$?
+          cat "$RUNNER_TEMP/zizmor.txt"
+          if (( rc == 0 )); then status="✅ No findings"; else status="⚠️ Findings (advisory, exit $rc)"; fi
+          {
+            echo "## zizmor · workflow security audit"
+            echo
+            echo "$status · zizmor $ZIZMOR_VERSION · ignores are inline \`# zizmor: ignore[...]\` comments with a justification"
+            echo
+            echo '```text'
+            grep -v ' INFO \| WARN ' "$RUNNER_TEMP/zizmor.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if (( rc != 0 )); then echo "::warning title=zizmor::Workflow security findings (advisory); see the job summary"; fi
 
   build-logic:
     name: Build convention plugins & catalog
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # no step pushes; keep the token out of .git/config
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
@@ -44,12 +81,13 @@ jobs:
   plugin-ci:
     name: ci.yml on sample-plugin
     needs: [actionlint, build-logic]
-    uses: ./.github/workflows/ci.yml
+    uses: ./.github/workflows/ci.yml  # zizmor: ignore[self-repository] ./ is the documented local reusable-workflow form actionlint understands
+    # Ceiling for ci.yml's jobs (GitHub checks it even for jobs that are skipped here).
     permissions:
-      contents: write
-      packages: read
-      pull-requests: write
-      checks: write
+      contents: write # ci.yml dependency-graph job (push to main only; security: false skips it)
+      packages: read # resolve BGS artifacts from GitHub Packages
+      pull-requests: write # sticky CI dashboard comment
+      checks: write # test result annotations
     with:
       project-dir: test-fixtures/sample-plugin
       sonar: false
@@ -58,12 +96,13 @@ jobs:
   library-ci:
     name: ci.yml on sample-library
     needs: [actionlint, build-logic]
-    uses: ./.github/workflows/ci.yml
+    uses: ./.github/workflows/ci.yml  # zizmor: ignore[self-repository] ./ is the documented local reusable-workflow form actionlint understands
+    # Ceiling for ci.yml's jobs (GitHub checks it even for jobs that are skipped here).
     permissions:
-      contents: write
-      packages: read
-      pull-requests: write
-      checks: write
+      contents: write # ci.yml dependency-graph job (push to main only; security: false skips it)
+      packages: read # resolve BGS artifacts from GitHub Packages
+      pull-requests: write # sticky CI dashboard comment
+      checks: write # test result annotations
     with:
       project-dir: test-fixtures/sample-library
       sonar: false
@@ -72,12 +111,13 @@ jobs:
   release:
     name: release.yml on sample-plugin (dry run)
     needs: [actionlint, build-logic]
-    uses: ./.github/workflows/release.yml
+    uses: ./.github/workflows/release.yml  # zizmor: ignore[self-repository] ./ is the documented local reusable-workflow form actionlint understands
+    # Ceiling for release.yml's job; dry-run creates no release, publishes nothing and skips attestation.
     permissions:
-      contents: write
-      packages: write
-      id-token: write
-      attestations: write
+      contents: write # GitHub Release (skipped in dry run)
+      packages: write # GitHub Packages (skipped in dry run)
+      id-token: write # provenance attestation (skipped in dry run)
+      attestations: write # store the attestation (skipped in dry run)
     with:
       project-dir: test-fixtures/sample-plugin
       tag: v0.0.0-rc.1
