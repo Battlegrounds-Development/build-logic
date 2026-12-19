@@ -1,0 +1,87 @@
+// Base conventions shared by every BGS Java project (plugins and libraries).
+// Applied indirectly via me.remag501.bgs.paper-plugin / me.remag501.bgs.java-library.
+plugins {
+    id "java"
+    id "jacoco"
+    id "checkstyle"
+}
+
+def bgs = new Properties()
+getClass().getResourceAsStream("/bgs/versions.properties").withCloseable { bgs.load(it) }
+
+repositories {
+    mavenCentral()
+    maven {
+        name = "PaperMC"
+        url = uri("https://repo.papermc.io/repository/maven-public/")
+    }
+    // BGS artifacts (core-api, ...) live in GitHub Packages, which needs a token even for
+    // public packages. Content filtering keeps every other dependency away from it, so
+    // projects without BGS dependencies never need credentials.
+    maven {
+        name = "BGSGitHubPackages"
+        url = uri("https://maven.pkg.github.com/Battlegrounds-Development/core-api")
+        credentials {
+            username = providers.environmentVariable("GITHUB_ACTOR").orElse(providers.gradleProperty("gpr.user")).getOrElse("bgs")
+            password = providers.environmentVariable("GITHUB_TOKEN").orElse(providers.gradleProperty("gpr.key")).getOrNull()
+        }
+        content {
+            includeGroupByRegex "me\\.remag501(\\..*)?"
+        }
+    }
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(bgs.getProperty("java") as int)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = "UTF-8"
+    options.release = bgs.getProperty("java") as int
+}
+
+dependencies {
+    testImplementation platform("org.junit:junit-bom:${bgs.getProperty('junit')}")
+    testImplementation "org.junit.jupiter:junit-jupiter"
+    // Gradle 9+ no longer puts the JUnit Platform launcher on the test runtime classpath.
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+}
+
+jacoco {
+    toolVersion = bgs.getProperty("jacoco")
+}
+
+tasks.named("test") {
+    finalizedBy tasks.named("jacocoTestReport")
+}
+
+tasks.named("jacocoTestReport", JacocoReport) {
+    dependsOn tasks.named("test")
+    reports {
+        xml.required = true
+        html.required = true
+    }
+}
+
+// Project-local config/checkstyle/checkstyle.xml wins; otherwise use the shared BGS rules.
+checkstyle {
+    toolVersion = bgs.getProperty("checkstyle")
+    def local = layout.projectDirectory.file("config/checkstyle/checkstyle.xml").asFile
+    if (local.exists()) {
+        configFile = local
+    } else {
+        config = resources.text.fromString(getClass().getResourceAsStream("/bgs/checkstyle.xml").getText("UTF-8"))
+    }
+}
+
+// Byte-for-byte reproducible jars.
+tasks.withType(AbstractArchiveTask).configureEach {
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}

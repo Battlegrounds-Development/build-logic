@@ -1,0 +1,20 @@
+// Publishes gradle/libs.versions.toml as me.remag501.bgs:catalog:<version>.
+plugins {
+    id "version-catalog"
+    id "maven-publish"
+}
+
+catalog {
+    versionCatalog {
+        from(files("../gradle/libs.versions.toml"))
+    }
+}
+
+publishing {
+    publications {
+        maven(MavenPublication) {
+            artifactId = "catalog"
+            from components.versionCatalog
+        }
+    }
+}

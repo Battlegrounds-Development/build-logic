@@ -1,0 +1,46 @@
+// Conventions for a BGS Java library published to GitHub Packages (e.g. core-api).
+//
+//   plugins { id "me.remag501.bgs.java-library" version "<build-logic version>" }
+//
+// Publishes to https://maven.pkg.github.com/<GITHUB_REPOSITORY> (the repo running the build).
+plugins {
+    id "me.remag501.bgs.java-conventions"
+    id "java-library"
+    id "maven-publish"
+}
+
+def bgs = new Properties()
+getClass().getResourceAsStream("/bgs/versions.properties").withCloseable { bgs.load(it) }
+
+dependencies {
+    compileOnlyApi "io.papermc.paper:paper-api:${bgs.getProperty('paper')}"
+    testImplementation "io.papermc.paper:paper-api:${bgs.getProperty('paper')}"
+}
+
+java {
+    withSourcesJar()
+    withJavadocJar()
+}
+
+tasks.named("javadoc", Javadoc) {
+    options.encoding = "UTF-8"
+    (options as StandardJavadocDocletOptions).addStringOption("Xdoclint:none", "-quiet")
+}
+
+publishing {
+    publications {
+        maven(MavenPublication) {
+            from components.java
+        }
+    }
+    repositories {
+        maven {
+            name = "GitHubPackages"
+            url = uri("https://maven.pkg.github.com/" + providers.environmentVariable("GITHUB_REPOSITORY").getOrElse("Battlegrounds-Development/" + rootProject.name))
+            credentials {
+                username = providers.environmentVariable("GITHUB_ACTOR").orElse(providers.gradleProperty("gpr.user")).getOrElse("bgs")
+                password = providers.environmentVariable("GITHUB_TOKEN").orElse(providers.gradleProperty("gpr.key")).getOrNull()
+            }
+        }
+    }
+}

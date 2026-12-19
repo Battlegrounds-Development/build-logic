@@ -1,0 +1,63 @@
+// Conventions for a Paper server plugin built against the pinned Paper API.
+//
+//   plugins { id "me.remag501.bgs.paper-plugin" version "<build-logic version>" }
+//
+// - compiles against paper-api (compileOnly; the server provides it) and exposes it to tests
+// - expands ${version} in plugin.yml / paper-plugin.yml from the Gradle project version
+// - fails the build if plugin.yml is missing required keys or its main class does not exist
+plugins {
+    id "me.remag501.bgs.java-conventions"
+}
+
+def bgs = new Properties()
+getClass().getResourceAsStream("/bgs/versions.properties").withCloseable { bgs.load(it) }
+
+dependencies {
+    compileOnly "io.papermc.paper:paper-api:${bgs.getProperty('paper')}"
+    testImplementation "io.papermc.paper:paper-api:${bgs.getProperty('paper')}"
+}
+
+def pluginVersion = providers.provider { project.version.toString() }
+
+tasks.named("processResources", ProcessResources) {
+    inputs.property("version", pluginVersion)
+    filesMatching(["plugin.yml", "paper-plugin.yml"]) {
+        expand(version: pluginVersion.get())
+    }
+}
+
+def validatePluginYml = tasks.register("validatePluginYml") {
+    group = "verification"
+    description = "Checks plugin.yml has name/version/main/api-version and that main resolves to a compiled class."
+    def descriptor = layout.buildDirectory.file("resources/main/plugin.yml")
+    def classesDirs = sourceSets.main.output.classesDirs
+    inputs.files(tasks.named("processResources"))
+    inputs.files(classesDirs)
+    def marker = layout.buildDirectory.file("validatePluginYml/ok")
+    outputs.file(marker)
+    doLast {
+        def file = descriptor.get().asFile
+        if (!file.exists()) {
+            throw new GradleException("src/main/resources/plugin.yml is missing")
+        }
+        def keys = [:]
+        file.eachLine("UTF-8") { line ->
+            def m = line =~ /^([A-Za-z-]+):\s*['"]?([^'"#]*?)['"]?\s*(#.*)?$/
+            if (m.matches()) keys[m.group(1)] = m.group(2).trim()
+        }
+        def missing = ["name", "version", "main", "api-version"].findAll { !keys[it] }
+        if (missing) throw new GradleException("plugin.yml is missing: ${missing.join(', ')}")
+        if (keys.version.contains('${')) throw new GradleException("plugin.yml version was not expanded: ${keys.version}")
+        def classFile = keys.main.replace('.', '/') + ".class"
+        if (!classesDirs.files.any { new File(it, classFile).exists() }) {
+            throw new GradleException("plugin.yml main class '${keys.main}' was not compiled (expected ${classFile})")
+        }
+        def out = marker.get().asFile
+        out.parentFile.mkdirs()
+        out.text = keys.main
+    }
+}
+
+tasks.named("check") {
+    dependsOn validatePluginYml
+}

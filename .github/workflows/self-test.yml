@@ -1,5 +1,6 @@
-# CI for build-logic itself: lint every workflow, then run the reusable
-# workflows against test-fixtures/sample-plugin exactly as a plugin repo would.
+# CI for build-logic itself: lint the workflows, build + publish-dry-run the
+# convention plugins and catalog, then run the reusable workflows against the
+# fixtures exactly as a plugin/library repo would (fixtures use the plugins from source).
 name: Self-test
 
 on:
@@ -22,30 +23,61 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - name: Run actionlint
-        run: |
-          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
-          ./actionlint -color
+      - uses: rhysd/actionlint@v1.7.12
 
-  ci:
-    name: ci.yml on fixture
-    needs: actionlint
+  build-logic:
+    name: Build convention plugins & catalog
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: Build and publish to the local Maven repo
+        run: ./gradlew build publishToMavenLocal --no-daemon
+
+  plugin-ci:
+    name: ci.yml on sample-plugin
+    needs: [actionlint, build-logic]
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: write
-      pull-requests: read
+      packages: read
+      pull-requests: write
+      checks: write
     with:
       project-dir: test-fixtures/sample-plugin
       sonar: false
       security: false
 
+  library-ci:
+    name: ci.yml on sample-library
+    needs: [actionlint, build-logic]
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: write
+      packages: read
+      pull-requests: write
+      checks: write
+    with:
+      project-dir: test-fixtures/sample-library
+      sonar: false
+      security: false
+
   release:
-    name: release.yml on fixture (dry run)
-    needs: actionlint
+    name: release.yml on sample-plugin (dry run)
+    needs: [actionlint, build-logic]
     uses: ./.github/workflows/release.yml
     permissions:
       contents: write
       packages: write
+      id-token: write
+      attestations: write
     with:
       project-dir: test-fixtures/sample-plugin
       tag: v0.0.0-rc.1

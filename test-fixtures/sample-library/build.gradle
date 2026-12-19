@@ -1,0 +1,5 @@
+plugins {
+    id "me.remag501.bgs.java-library"
+}
+
+group = "me.remag501"

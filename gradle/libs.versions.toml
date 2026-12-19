@@ -1,17 +1,20 @@
+# Single source of truth for BGS dependency versions.
+# - Published as the version catalog `me.remag501.bgs:catalog` (consumers: `libs.*`).
+# - Baked into the convention plugins as their defaults.
 [versions]
 java = "21"
+# Server API is pinned on purpose (Dependabot ignores it). Bump by hand with a server upgrade.
 paper = "1.21.8-R0.1-SNAPSHOT"
-spigot = "1.20.4-R0.1-SNAPSHOT"
+spigot = "1.21.8-R0.1-SNAPSHOT"
 oraxen = "1.205.0"
-junit = "5.10.2"
-jacoco = "0.8.11"
-paperweight = "1.5.11"
+junit = "5.14.5"
+checkstyle = "14.5.0"
+jacoco = "0.8.16"
 
 [libraries]
 paper-api = { module = "io.papermc.paper:paper-api", version.ref = "paper" }
 spigot-api = { module = "org.spigotmc:spigot-api", version.ref = "spigot" }
 oraxen = { module = "io.th0rgal:oraxen", version.ref = "oraxen" }
-junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
-
-[bundles]
-common-plugin = ["paper-api"]
+junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
+junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
