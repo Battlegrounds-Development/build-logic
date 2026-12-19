@@ -412,6 +412,10 @@ jobs:
         with:
           build-root-directory: ${{ inputs.project-dir }}
           additional-arguments: --no-configuration-cache
+          # Only what the plugin jar ships, the same scope Snyk checks. paper-api's libraries
+          # (guava, log4j, ...) come from the server, and build tools (Checkstyle, JaCoCo) never
+          # ship; reporting them made Dependabot raise alerts it can't fix ("Dependabot Updates" failures).
+          dependency-graph-include-configurations: ^runtimeClasspath$
 
       - name: Dashboard
         if: ${{ !cancelled() }}
@@ -420,7 +424,7 @@ jobs:
           GRAPH_URL: ${{ github.server_url }}/${{ github.repository }}/network/dependencies
         run: |
           if [[ "$OUTCOME" == "success" ]]; then
-            line="✅ Gradle dependencies submitted · [dependency graph]($GRAPH_URL) · Dependabot alerts now cover them"
+            line="✅ Shipped (runtimeClasspath) dependencies submitted · [dependency graph]($GRAPH_URL) · Dependabot alerts cover them"
           else
             line="⚠️ Submission failed (advisory). Most often the dependency graph is disabled: Settings → Code security → Dependency graph."
             echo "::warning title=Dependency graph::Dependency graph submission failed (advisory, not blocking). Is the dependency graph enabled in Settings > Code security?"
