@@ -33,7 +33,9 @@ updates:
       # MockBukkit releases track the server version; it moves together with paper-api.
       - dependency-name: org.mockbukkit.mockbukkit:*
       # Major test-framework upgrades need a coordinated migration.
-      - dependency-name: org.junit.jupiter:*
+      # org.junit* covers the BOM (org.junit:junit-bom) as well as jupiter/platform artifacts.
+      # JUnit 6 waits for MockBukkit: 4.83.0 (the last 1.21.8 build) is on JUnit 5.
+      - dependency-name: org.junit*
         update-types: [version-update:semver-major]
     groups:
       gradle-minor-patch:
