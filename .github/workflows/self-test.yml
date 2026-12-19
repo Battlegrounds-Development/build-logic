@@ -1,0 +1,52 @@
+# CI for build-logic itself: lint every workflow, then run the reusable
+# workflows against test-fixtures/sample-plugin exactly as a plugin repo would.
+name: Self-test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: self-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  actionlint:
+    name: actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run actionlint
+        run: |
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
+          ./actionlint -color
+
+  ci:
+    name: ci.yml on fixture
+    needs: actionlint
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: write
+      pull-requests: read
+    with:
+      project-dir: test-fixtures/sample-plugin
+      sonar: false
+      security: false
+
+  release:
+    name: release.yml on fixture (dry run)
+    needs: actionlint
+    uses: ./.github/workflows/release.yml
+    permissions:
+      contents: write
+      packages: write
+    with:
+      project-dir: test-fixtures/sample-plugin
+      tag: v0.0.0-rc.1
+      dry-run: true
