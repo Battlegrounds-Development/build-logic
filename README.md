@@ -64,7 +64,7 @@ Try it locally from a Gradle project after `./gradlew build`:
 GITHUB_STEP_SUMMARY=/tmp/summary.md python3 path/to/build-logic/.github/scripts/bgs_report.py build
 ```
 
-Inputs: `java-version` (21), `project-dir` (`.`), `jar-glob` (`build/libs/*.jar`), `sonar`, `sonar-blocking`, `security`, `security-blocking`, `snapshot-retention-days` (14), `pr-retention-days` (7).
+Inputs: `java-version` (21), `project-dir` (`.`), `jar-glob` (`build/libs/*.jar`), `sonar`, `sonar-host-url` (`https://sonarcloud.io`), `sonar-blocking`, `security`, `security-blocking`, `snapshot-retention-days` (14), `pr-retention-days` (7).
 
 ### `release.yml` — tags
 
@@ -135,7 +135,7 @@ Inputs: `blocking` (false), `label` (true). build-logic dogfoods it via [`pr-hyg
 
 ## Quality gates (SonarCloud)
 
-Sonar is advisory until a repo has meaningful tests. Gate on **new code** (New Code definition = reference branch `main`), so legacy code with no tests never fails a PR. When a repo is ready, set `sonar-blocking: true` and make the check required in its ruleset.
+Sonar is advisory until a repo has meaningful tests. Gate on **new code** so legacy code with no tests never fails a PR. On the free plan set New Code to **Previous version**: CI reports the last release tag as `sonar.projectVersion`, so new code on `main` is everything since that release, and PRs are always compared with their target branch. Only `SONAR_TOKEN` is a secret; don't store the server URL as a secret (GitHub would mask every Sonar link and drop the dashboard). When a repo is ready, set `sonar-blocking: true` and make the check required in its ruleset.
 
 ## Testing changes to this repo
 

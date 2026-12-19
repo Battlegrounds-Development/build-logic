@@ -596,7 +596,7 @@ SONAR_METRICS = [
     ("new_code_smells", "Code smells"), ("new_coverage", "Coverage on new code"), ("new_duplicated_lines_density", "Duplication on new code"),
 ]
 SONAR_FIX = "Add a valid `SONAR_TOKEN` (SonarCloud → My Account → Security) as an org or repo secret."
-SONAR_HOST_FIX = "Set the `SONAR_HOST_URL` secret to exactly `https://sonarcloud.io` (the server, not a page such as `/organizations/...`), or delete it: CI defaults to SonarCloud."
+SONAR_HOST_FIX = "The `sonar-host-url` input must be the server itself (default `https://sonarcloud.io`), not a page such as `/organizations/...`."
 SONAR_PROJECT_FIX = "Import this repo in SonarCloud (**+ → Analyze new project**), keep the key `{key}`, and turn **Automatic Analysis** off for it (Administration → Analysis Method)."
 SKIP_STATES = ("no-token", "invalid-token", "bad-host")
 
