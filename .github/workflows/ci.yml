@@ -349,7 +349,7 @@ jobs:
           # Only what the plugin jar ships. compileOnly/test deps (paper-api and its
           # transitive libs) are provided by the server and not ours to patch.
           # Args after `--` go to Gradle; Snyk's init script is not configuration-cache compatible.
-          snyk test --severity-threshold=high --configuration-matching='^runtimeClasspath$' -- --no-configuration-cache
+          snyk test --all-sub-projects --severity-threshold=high --configuration-matching='^runtimeClasspath$' -- --no-configuration-cache
 
       - name: Report status
         id: status
