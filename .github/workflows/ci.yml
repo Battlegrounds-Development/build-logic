@@ -213,7 +213,9 @@ jobs:
         continue-on-error: ${{ !inputs.security-blocking }}
         run: |
           chmod +x gradlew
-          snyk test --severity-threshold=high
+          # Only what the plugin jar ships. compileOnly/test deps (paper-api and its
+          # transitive libs) are provided by the server and not ours to patch.
+          snyk test --severity-threshold=high --configuration-matching='^runtimeClasspath$'
 
       - name: Report advisory security findings
         if: steps.review.outcome == 'failure' || steps.snyk.outcome == 'failure'
