@@ -1,0 +1,27 @@
+# Categories for GitHub's auto-generated release notes (`gh release create --generate-notes`,
+# used by the reusable release.yml). GitHub reads this file from each repository's own default
+# branch; it is NOT inherited from the org `.github` repo, so every plugin repo keeps a copy.
+# PRs are sorted by label (first matching category wins). Dependabot labels its PRs
+# `dependencies`, so bumps land under Dependencies instead of cluttering Other.
+changelog:
+  exclude:
+    labels:
+      - skip-changelog
+      - duplicate
+      - invalid
+      - wontfix
+    authors:
+      - github-actions[bot]
+  categories:
+    - title: 🚀 Features
+      labels: [feature, enhancement, feat]
+    - title: 🐛 Fixes
+      labels: [bug, fix]
+    - title: 📦 Dependencies
+      labels: [dependencies]
+    - title: 🔧 CI / Build
+      labels: [ci, build, github-actions, github_actions, gradle]
+    - title: 📝 Docs
+      labels: [documentation, docs]
+    - title: Other changes
+      labels: ["*"]

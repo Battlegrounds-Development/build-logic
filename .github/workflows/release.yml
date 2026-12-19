@@ -21,8 +21,9 @@
 # The version passed to Gradle (-Pversion) is the tag without its leading "v",
 # so build.gradle must not hard-code `version` (put the dev default in gradle.properties).
 #
-# Flow: build -> draft release with files -> provenance attestation -> publish (optional)
-#       -> un-draft. Any failure after the draft exists deletes the draft, so a public
+# Flow: build -> draft release with files -> provenance attestation -> "Build report" appended to
+#       the release notes (version, commit, tests, coverage, jar SHA-256, attestation link; the
+#       auto-generated notes stay above it) -> publish (optional) -> un-draft. Any failure after the draft exists deletes the draft, so a public
 #       release never exists without its package. Only the highest final vX.Y.Z tag is
 #       marked "latest" (re-releasing an old patch line does not steal the badge).
 name: BGS Release
@@ -78,6 +79,28 @@ jobs:
         working-directory: ${{ inputs.project-dir }}
     steps:
       - uses: actions/checkout@v7
+
+      - name: Fetch BGS report tooling
+        # Reusable workflows run in the caller's checkout, so the report script is fetched from
+        # build-logic at the exact commit this workflow file was loaded from (job.workflow_sha).
+        continue-on-error: true # the build report is best-effort and must never fail a release
+        working-directory: .
+        env:
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dest="$RUNNER_TEMP/bgs-tooling"
+          mkdir -p "$dest"
+          local_copy="$GITHUB_WORKSPACE/.github/scripts/bgs_report.py"
+          if [[ ( -z "$WF_REPO" || "$WF_REPO" == "$GITHUB_REPOSITORY" ) && -f "$local_copy" ]]; then
+            cp "$local_copy" "$dest/" # build-logic releasing / testing itself
+          else
+            gh api -H "Accept: application/vnd.github.raw" \
+              "repos/${WF_REPO:-Battlegrounds-Development/build-logic}/contents/.github/scripts/bgs_report.py?ref=${WF_SHA:-v2}" \
+              > "$dest/bgs_report.py"
+          fi
+          echo "BGS_REPORT=$dest/bgs_report.py" >> "$GITHUB_ENV"
 
       - name: Resolve version from tag
         id: version
@@ -144,7 +167,6 @@ jobs:
           fi
           for f in "${files[@]}"; do
             [[ "$f" == *"$VERSION"* ]] || echo "::warning::$f does not contain version $VERSION"
-            echo "- \`$(basename "$f")\` ($(du -h "$f" | cut -f1))" >> "$GITHUB_STEP_SUMMARY"
           done
           printf '%s\n' "${files[@]}" > "$RUNNER_TEMP/release-files.txt"
           {
@@ -167,10 +189,42 @@ jobs:
           gh release create "$TAG" "${args[@]}" "${files[@]}"
 
       - name: Attest build provenance
+        id: attest
         if: ${{ !inputs.dry-run }}
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: ${{ steps.artifacts.outputs.paths }}
+
+      - name: Build report
+        if: ${{ !cancelled() && steps.artifacts.outcome == 'success' }}
+        continue-on-error: true # never fail a release over its report
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          LATEST: ${{ steps.version.outputs.latest }}
+          PUBLISH: ${{ inputs.publish }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          JAR_PATHS: ${{ steps.artifacts.outputs.paths }}
+          ATTESTATION_URL: ${{ steps.attest.outputs.attestation-url }}
+          BGS_RELEASE_NOTES_FILE: ${{ runner.temp }}/bgs-build-report.md
+        run: python3 "$BGS_REPORT" release
+
+      - name: Append build report to release notes
+        if: ${{ !inputs.dry-run && steps.draft.outcome == 'success' }}
+        continue-on-error: true # never fail a release over its notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          REPORT: ${{ runner.temp }}/bgs-build-report.md
+        run: |
+          [[ -s "$REPORT" ]] || { echo "No build report rendered; release notes left unchanged."; exit 0; }
+          notes="$RUNNER_TEMP/release-notes.md"
+          # Keep the auto-generated notes; replace an earlier build report (workflow re-runs).
+          gh release view "$TAG" --json body --jq .body | sed '/^<!-- bgs-build-report -->$/,$d' > "$notes"
+          printf '\n' >> "$notes"
+          cat "$REPORT" >> "$notes"
+          gh release edit "$TAG" --notes-file "$notes"
 
       - name: Publish to GitHub Packages
         if: ${{ inputs.publish && !inputs.dry-run }}
@@ -195,13 +249,3 @@ jobs:
           # Keeps the tag; fix the problem and re-run the workflow.
           gh release delete "$TAG" --yes
           echo "::error::Release failed after the draft was created; draft $TAG deleted (tag kept). Re-run once fixed."
-
-      - name: Dry-run summary
-        if: inputs.dry-run
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-          PRERELEASE: ${{ steps.version.outputs.prerelease }}
-          LATEST: ${{ steps.version.outputs.latest }}
-          PUBLISH: ${{ inputs.publish }}
-        run: |
-          echo "Dry run: would release $TAG (prerelease=$PRERELEASE, latest=$LATEST, publish=$PUBLISH)" | tee -a "$GITHUB_STEP_SUMMARY"
