@@ -9,6 +9,28 @@ plugins {
 def bgs = new Properties()
 getClass().getResourceAsStream("/bgs/versions.properties").withCloseable { bgs.load(it) }
 
+// Versions come only from git tags. Releases pass -Pversion=<tag without v>; every other
+// build derives one from `git describe`, e.g. 1.2.0-3-gabc1234-SNAPSHOT (3 commits after v1.2.0).
+// No version is kept in gradle.properties, so nothing needs bumping by hand.
+if (project.version.toString() == Project.DEFAULT_VERSION) {
+    def described = providers.exec {
+        commandLine "git", "describe", "--tags", "--match", "v[0-9]*", "--always", "--dirty"
+        workingDir = rootDir
+        ignoreExitValue = true
+    }.standardOutput.asText.map { it.trim() }.getOrElse("")
+    def derived
+    if (described ==~ /v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?/ && !(described =~ /-\d+-g[0-9a-f]+/) && !described.endsWith("-dirty")) {
+        derived = described.substring(1)                        // exactly on a release tag
+    } else if (described.startsWith("v")) {
+        derived = described.substring(1) + "-SNAPSHOT"          // after a tag
+    } else if (described) {
+        derived = "0.0.0-g" + described + "-SNAPSHOT"           // no release tag yet
+    } else {
+        derived = "0.0.0-SNAPSHOT"                              // not a git checkout
+    }
+    version = derived
+}
+
 repositories {
     mavenCentral()
     maven {

@@ -61,15 +61,27 @@ dependencies {
 }
 ```
 
-`gradle.properties`:
+`gradle.properties` (no `version`; see Versioning):
 
 ```properties
-version=1.0.0-SNAPSHOT        # dev default; releases pass -Pversion from the tag
 org.gradle.caching=true
 org.gradle.configuration-cache=true
 ```
 
 `src/main/resources/plugin.yml` uses `version: '${version}'`.
+
+## Versioning
+
+Git tags are the **only** place a version lives. There's nothing to bump in files.
+
+| Build | Version | Example |
+|---|---|---|
+| Release (tag `v1.2.0` → `release.yml`) | from the tag via `-Pversion` | `1.2.0`, `1.3.0-rc.1` |
+| Local or CI build exactly on a tag | the tag | `1.2.0` |
+| Any other commit | `git describe` + `-SNAPSHOT` | `1.2.0-3-gabc1234-SNAPSHOT` (3 commits after v1.2.0) |
+| No release tag yet | short sha | `0.0.0-gabc1234-SNAPSHOT` |
+
+Rules: SemVer, `vMAJOR.MINOR.PATCH`, with release candidates as `-rc.N`. Bump MINOR for features, PATCH for fixes, and MAJOR only for breaking API changes (core-api).
 
 ## Credentials
 
