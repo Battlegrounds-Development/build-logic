@@ -1,26 +1,38 @@
 version: 2
 updates:
-  # Maintain dependencies for GitHub Actions workflows
-  - package-ecosystem: "github-actions"
-    directory: "/"
+  # Action versions used by the reusable workflows.
+  - package-ecosystem: github-actions
+    directory: /
     schedule:
-      interval: "weekly"
-      day: "monday"
+      interval: weekly
+      day: monday
       time: "06:00"
-    labels:
-      - "dependencies"
-      - "github-actions"
-
-  # Maintain dependencies for Gradle (libs.versions.toml and build files)
-  - package-ecosystem: "gradle"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "06:00"
-    labels:
-      - "dependencies"
-      - "gradle"
+    labels: [dependencies, github-actions]
     commit-message:
-      prefix: "deps"
-      include: "scope"
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Shared version catalog (gradle/libs.versions.toml).
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+    labels: [dependencies, gradle]
+    commit-message:
+      prefix: deps
+      include: scope
+    ignore:
+      # The server API version is a deliberate platform decision (currently 1.21.8),
+      # never an automated bump. Change it by hand alongside a server upgrade.
+      - dependency-name: io.papermc.paper:paper-api
+      - dependency-name: org.spigotmc:spigot-api
+      # Major test-framework upgrades need a coordinated migration.
+      - dependency-name: org.junit.jupiter:*
+        update-types: [version-update:semver-major]
+    groups:
+      gradle-minor-patch:
+        update-types: [minor, patch]

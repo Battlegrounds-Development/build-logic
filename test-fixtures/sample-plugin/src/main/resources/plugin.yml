@@ -1,0 +1,4 @@
+name: SamplePlugin
+version: "${version}"
+main: me.remag501.sample.SamplePlugin
+api-version: "1.21"
