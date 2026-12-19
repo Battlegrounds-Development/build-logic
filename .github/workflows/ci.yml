@@ -69,7 +69,7 @@ on:
         default: 7
 
 concurrency:
-  group: bgs-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: bgs-ci-${{ github.workflow }}-${{ inputs.project-dir }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -114,7 +114,7 @@ jobs:
           distribution: temurin
           java-version: ${{ inputs.java-version }}
 
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           # Only main writes the cache; PRs reuse it read-only.
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
@@ -176,7 +176,7 @@ jobs:
       - name: Test annotations
         if: ${{ !cancelled() }}
         continue-on-error: true # reporting must never fail the build
-        uses: mikepenz/action-junit-report@v6
+        uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           report_paths: ${{ inputs.project-dir }}/**/build/test-results/**/TEST-*.xml
           annotate_only: true
@@ -338,7 +338,7 @@ jobs:
 
       - name: Set up Snyk
         if: env.SNYK_TOKEN != ''
-        uses: snyk/actions/setup@v1.0.0
+        uses: snyk/actions/setup@9adf32b1121593767fc3c057af55b55db032dc04 # v1.0.0
 
       - name: Snyk test
         id: snyk
@@ -405,7 +405,7 @@ jobs:
         id: submission
         # Fails when the repo's dependency graph is disabled (Settings > Code security).
         continue-on-error: ${{ !inputs.security-blocking }}
-        uses: gradle/actions/dependency-submission@v6
+        uses: gradle/actions/dependency-submission@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           build-root-directory: ${{ inputs.project-dir }}
           additional-arguments: --no-configuration-cache
@@ -486,7 +486,7 @@ jobs:
 
       - name: Post sticky comment
         continue-on-error: true # commenting must never fail CI
-        uses: marocchino/sticky-pull-request-comment@v4
+        uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         with:
-          header: bgs-ci
+          header: bgs-ci${{ inputs.project-dir != '.' && format('-{0}', inputs.project-dir) || '' }}
           path: ${{ runner.temp }}/bgs-ci-comment.md
