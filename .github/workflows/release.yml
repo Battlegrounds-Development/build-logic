@@ -6,11 +6,13 @@
 #     push:
 #       tags: ["v*"]
 #   permissions:
-#     contents: write   # create the GitHub Release
-#     packages: write   # publish to GitHub Packages (when publish: true)
+#     contents: write       # create the GitHub Release
+#     packages: write       # resolve from / publish to GitHub Packages
+#     id-token: write       # build provenance attestation (Sigstore OIDC)
+#     attestations: write   # store the attestation
 #   jobs:
 #     release:
-#       uses: Battlegrounds-Development/build-logic/.github/workflows/release.yml@v1
+#       uses: Battlegrounds-Development/build-logic/.github/workflows/release.yml@v2
 #       secrets: inherit
 #
 # Tags
@@ -18,6 +20,11 @@
 #   vX.Y.Z-rc.N       -> pre-release (release candidate); "-rcN" / "-RC.N" also accepted
 # The version passed to Gradle (-Pversion) is the tag without its leading "v",
 # so build.gradle must not hard-code `version` (put the dev default in gradle.properties).
+#
+# Flow: build -> draft release with files -> provenance attestation -> publish (optional)
+#       -> un-draft. Any failure after the draft exists deletes the draft, so a public
+#       release never exists without its package. Only the highest final vX.Y.Z tag is
+#       marked "latest" (re-releasing an old patch line does not steal the badge).
 name: BGS Release
 
 on:
@@ -56,10 +63,16 @@ jobs:
   release:
     name: Release ${{ inputs.tag || github.ref_name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     permissions:
-      contents: write
-      packages: write
+      contents: write # GitHub Release
+      packages: write # resolve from / publish to GitHub Packages
+      id-token: write # provenance attestation
+      attestations: write
+    env:
+      # Gradle resolves BGS artifacts from (and publishes to) GitHub Packages.
+      GITHUB_TOKEN: ${{ github.token }}
+      GITHUB_ACTOR: ${{ github.actor }}
     defaults:
       run:
         working-directory: ${{ inputs.project-dir }}
@@ -82,12 +95,22 @@ jobs:
             version="${BASH_REMATCH[1]}"
             prerelease=false
           fi
+          # "latest" only for the highest final (non-rc) semver tag in the repo.
+          remote_tags="$(git ls-remote --tags --refs origin 'v*' | cut -f2)"
+          highest="$({ grep -E '^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$remote_tags" || true; } \
+            | sed 's#^refs/tags/##' | sort -V | tail -n1)"
+          if [[ "$prerelease" == "false" && ( -z "$highest" || "$highest" == "$TAG" ) ]]; then
+            latest=true
+          else
+            latest=false
+          fi
           {
             echo "tag=$TAG"
             echo "version=$version"
             echo "prerelease=$prerelease"
+            echo "latest=$latest"
           } >> "$GITHUB_OUTPUT"
-          echo "Releasing $TAG as version $version (prerelease=$prerelease)"
+          echo "Releasing $TAG as version $version (prerelease=$prerelease, latest=$latest, highest final tag=${highest:-none})"
 
       - uses: actions/setup-java@v6
         with:
@@ -100,19 +123,23 @@ jobs:
           add-job-summary: on-failure
 
       - name: Build & test
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           chmod +x gradlew
-          ./gradlew build --no-daemon -Pversion="${{ steps.version.outputs.version }}"
+          ./gradlew build --no-daemon -Pversion="$VERSION"
 
       - name: Verify release artifacts
         id: artifacts
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          JAR_GLOB: ${{ inputs.jar-glob }}
         run: |
           shopt -s nullglob
-          files=(${{ inputs.jar-glob }})
+          # shellcheck disable=SC2206 # intentional glob expansion of the input pattern
+          files=($JAR_GLOB)
           if (( ${#files[@]} == 0 )); then
-            echo "::error::No files matched '${{ inputs.jar-glob }}'"
+            echo "::error::No files matched jar-glob '$JAR_GLOB' in $PWD"
             exit 1
           fi
           for f in "${files[@]}"; do
@@ -120,22 +147,61 @@ jobs:
             echo "- \`$(basename "$f")\` ($(du -h "$f" | cut -f1))" >> "$GITHUB_STEP_SUMMARY"
           done
           printf '%s\n' "${files[@]}" > "$RUNNER_TEMP/release-files.txt"
+          {
+            echo "paths<<EOF"
+            for f in "${files[@]}"; do realpath "$f"; done
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Create GitHub Release
+      - name: Create draft release
+        id: draft
         if: ${{ !inputs.dry-run }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
           PRERELEASE: ${{ steps.version.outputs.prerelease }}
         run: |
-          args=(--verify-tag --generate-notes --title "$TAG")
-          [[ "$PRERELEASE" == "true" ]] && args+=(--prerelease) || args+=(--latest)
+          args=(--draft --verify-tag --generate-notes --title "$TAG")
+          [[ "$PRERELEASE" == "true" ]] && args+=(--prerelease)
           mapfile -t files < "$RUNNER_TEMP/release-files.txt"
           gh release create "$TAG" "${args[@]}" "${files[@]}"
+
+      - name: Attest build provenance
+        if: ${{ !inputs.dry-run }}
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: ${{ steps.artifacts.outputs.paths }}
 
       - name: Publish to GitHub Packages
         if: ${{ inputs.publish && !inputs.dry-run }}
         env:
-          GITHUB_ACTOR: ${{ github.actor }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: ./gradlew publish --no-daemon -Pversion="${{ steps.version.outputs.version }}"
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ./gradlew publish --no-daemon -Pversion="$VERSION"
+
+      - name: Publish release
+        if: ${{ !inputs.dry-run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          LATEST: ${{ steps.version.outputs.latest }}
+        run: gh release edit "$TAG" --draft=false --latest="$LATEST"
+
+      - name: Delete draft release on failure
+        if: failure() && steps.draft.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          # Keeps the tag; fix the problem and re-run the workflow.
+          gh release delete "$TAG" --yes
+          echo "::error::Release failed after the draft was created; draft $TAG deleted (tag kept). Re-run once fixed."
+
+      - name: Dry-run summary
+        if: inputs.dry-run
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          LATEST: ${{ steps.version.outputs.latest }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          echo "Dry run: would release $TAG (prerelease=$PRERELEASE, latest=$LATEST, publish=$PUBLISH)" | tee -a "$GITHUB_STEP_SUMMARY"
