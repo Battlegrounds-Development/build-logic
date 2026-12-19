@@ -15,12 +15,12 @@ permissions:
 
 jobs:
   release:
-    uses: ./.github/workflows/release.yml
+    uses: ./.github/workflows/release.yml  # zizmor: ignore[self-repository] ./ is the documented local reusable-workflow form actionlint understands
     permissions:
-      contents: write
-      packages: write
-      id-token: write
-      attestations: write
+      contents: write # create the GitHub Release
+      packages: write # publish the convention plugins + catalog
+      id-token: write # provenance attestation (Sigstore OIDC)
+      attestations: write # store the attestation
     with:
       publish: true
       jar-glob: convention/build/libs/*.jar

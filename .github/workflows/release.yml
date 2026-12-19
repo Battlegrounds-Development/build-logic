@@ -56,6 +56,8 @@ on:
         type: boolean
         default: false
 
+permissions: {} # each job declares exactly what it needs
+
 concurrency:
   group: bgs-release-${{ github.repository }}
   cancel-in-progress: false
@@ -69,7 +71,7 @@ jobs:
       contents: write # GitHub Release
       packages: write # resolve from / publish to GitHub Packages
       id-token: write # provenance attestation
-      attestations: write
+      attestations: write # store the provenance attestation
     env:
       # Gradle resolves BGS artifacts from (and publishes to) GitHub Packages.
       GITHUB_TOKEN: ${{ github.token }}
@@ -78,7 +80,11 @@ jobs:
       run:
         working-directory: ${{ inputs.project-dir }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Kept on purpose: `git ls-remote origin` below must authenticate on private repos, and this
+          # job uploads no workflow artifacts that could leak .git/config.
+          persist-credentials: true # zizmor: ignore[artipacked] needed for authenticated ls-remote; no artifacts uploaded
 
       - name: Fetch BGS report tooling
         # Reusable workflows run in the caller's checkout, so the report script is fetched from
@@ -135,7 +141,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Releasing $TAG as version $version (prerelease=$prerelease, latest=$latest, highest final tag=${highest:-none})"
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: ${{ inputs.java-version }}
@@ -169,10 +175,12 @@ jobs:
             [[ "$f" == *"$VERSION"* ]] || echo "::warning::$f does not contain version $VERSION"
           done
           printf '%s\n' "${files[@]}" > "$RUNNER_TEMP/release-files.txt"
+          # Random delimiter: a file name can never terminate the multi-line output early.
+          eof="EOF_$(openssl rand -hex 16)"
           {
-            echo "paths<<EOF"
+            echo "paths<<$eof"
             for f in "${files[@]}"; do realpath "$f"; done
-            echo "EOF"
+            echo "$eof"
           } >> "$GITHUB_OUTPUT"
 
       - name: Create draft release
@@ -191,7 +199,7 @@ jobs:
       - name: Attest build provenance
         id: attest
         if: ${{ !inputs.dry-run }}
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ steps.artifacts.outputs.paths }}
 
