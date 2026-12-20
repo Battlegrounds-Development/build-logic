@@ -5,7 +5,11 @@
 // - compiles against paper-api (compileOnly; the server provides it) and exposes it to tests
 // - puts MockBukkit on the test classpath (opt out: bgs.mockbukkit=false)
 // - expands ${version} in plugin.yml / paper-plugin.yml from the Gradle project version
-// - fails the build if plugin.yml is missing required keys or its main class does not exist
+// - writes bgs-core-version (the core-api version it compiles against) into plugin.yml, so
+//   BGSCore's updater can refuse to install it on an older BGSCore
+// - fails the build if plugin.yml is missing required keys (name, version, main, api-version,
+//   and website: https://github.com/Battlegrounds-Development/<repo>, which BGSCore's updater
+//   uses to find the plugin's releases) or its main class does not exist
 plugins {
     id "me.remag501.bgs.java-conventions"
 }
@@ -32,16 +36,53 @@ if (mockBukkitEnabled) {
 
 def pluginVersion = providers.provider { project.version.toString() }
 
+// The core-api version on the compile classpath is the oldest BGSCore this plugin works with
+// (BGSCore X.Y.Z bundles core-api X.Y.Z). Empty when the plugin doesn't use core-api, or when
+// core-api is a project in the same build (BGSCore itself).
+def bgsCoreVersion = configurations.named("compileClasspath").flatMap { cfg ->
+    cfg.incoming.resolutionResult.rootComponent.map { root ->
+        def seen = new HashSet()
+        def queue = new ArrayDeque([root])
+        while (!queue.isEmpty()) {
+            def component = queue.poll()
+            if (!seen.add(component.id)) continue
+            def id = component.id
+            if (id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier
+                    && id.group == "me.remag501" && id.module == "core-api") {
+                return id.version
+            }
+            component.dependencies.each { dep ->
+                if (dep instanceof org.gradle.api.artifacts.result.ResolvedDependencyResult) {
+                    queue.add(dep.selected)
+                }
+            }
+        }
+        return ""
+    }
+}
+
 tasks.named("processResources", ProcessResources) {
     inputs.property("version", pluginVersion)
+    inputs.property("bgsCoreVersion", bgsCoreVersion)
     filesMatching(["plugin.yml", "paper-plugin.yml"]) {
         expand(version: pluginVersion.get())
+    }
+    def requiredCore = bgsCoreVersion
+    doLast {
+        def core = requiredCore.get()
+        def yml = new File(destinationDir, "plugin.yml")
+        if (core && yml.exists() && !(yml.getText("UTF-8") =~ /(?m)^bgs-core-version:/)) {
+            def text = yml.getText("UTF-8")
+            yml.setText(text + (text.endsWith("\n") ? "" : "\n")
+                    + "# Oldest BGSCore this plugin works with (the core-api version it was built against).\n"
+                    + "bgs-core-version: '${core}'\n", "UTF-8")
+        }
     }
 }
 
 def validatePluginYml = tasks.register("validatePluginYml") {
     group = "verification"
-    description = "Checks plugin.yml has name/version/main/api-version and that main resolves to a compiled class."
+    description = "Checks plugin.yml has name/version/main/api-version/website and that main resolves to a compiled class."
     def descriptor = layout.buildDirectory.file("resources/main/plugin.yml")
     def classesDirs = sourceSets.main.output.classesDirs
     inputs.files(tasks.named("processResources"))
@@ -60,6 +101,10 @@ def validatePluginYml = tasks.register("validatePluginYml") {
         }
         def missing = ["name", "version", "main", "api-version"].findAll { !keys[it] }
         if (missing) throw new GradleException("plugin.yml is missing: ${missing.join(', ')}")
+        if (!(keys.website ==~ /https:\/\/github\.com\/Battlegrounds-Development\/[A-Za-z0-9_.-]+\/?/)) {
+            throw new GradleException("plugin.yml needs website: https://github.com/Battlegrounds-Development/<repo> "
+                    + "(BGSCore's updater finds the plugin's releases through it); found: ${keys.website ?: 'nothing'}")
+        }
         if (keys.version.contains('${')) throw new GradleException("plugin.yml version was not expanded: ${keys.version}")
         def classFile = keys.main.replace('.', '/') + ".class"
         if (!classesDirs.files.any { new File(it, classFile).exists() }) {

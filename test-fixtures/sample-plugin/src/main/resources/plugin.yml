@@ -2,6 +2,7 @@ name: SamplePlugin
 version: "${version}"
 main: me.remag501.sample.SamplePlugin
 api-version: "1.21"
+website: https://github.com/Battlegrounds-Development/build-logic
 commands:
   greet:
     description: Replies with a greeting from the plugin.
