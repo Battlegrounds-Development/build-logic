@@ -132,6 +132,8 @@ Inputs: `blocking` (false), `label` (true). build-logic dogfoods it via [`pr-hyg
 - Gradle wrapper committed and executable (`git update-index --chmod=+x gradlew`).
 - No `version` in the build; it comes from git tags (see [docs/versioning.md](docs/versioning.md)).
 - On Gradle 9+: `testRuntimeOnly "org.junit.platform:junit-platform-launcher"`.
+- `plugin.yml` needs `website: https://github.com/Battlegrounds-Development/<repo>` (convention 2.5.0+; `validatePluginYml` fails without it). BGSCore's updater finds a plugin's releases through it.
+- `bgs-core-version` is written into the built `plugin.yml` for you. Its value is the `me.remag501:core-api` version the plugin compiles against, which is the oldest BGSCore it works with. BGSCore's updater won't install the plugin on an older BGSCore. Don't set it by hand; bumping the `core-api` dependency is how a plugin says it needs a newer core.
 
 ## Quality gates (SonarCloud)
 
